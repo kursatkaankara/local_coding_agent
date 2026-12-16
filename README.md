@@ -157,7 +157,12 @@ npm run dist:mac
 - `node scripts/ui-smoke.mjs <klasör>` — Playwright ile arayüz testi ve ekran görüntüleri.
 - `npm run dist:mac` — `release/` altına `.dmg` ve `.zip` (arm64 + x64) üretir (macOS gerekir).
 
-Sürüm yayınlamak: `package.json` sürümünü artır, `vX.Y.Z` etiketi oluşturup gönder. GitHub Actions macOS üzerinde test eder, paketler ve dosyaları Releases'e yükler.
+Sürüm yayınlamak (`package.json` sürümünü artırdıktan sonra) üç yoldan biriyle:
+- **Actions → Build macOS app → Run workflow**, `release_tag` alanına ör. `v1.0.1` yaz.
+- **Releases → Draft a new release**, yeni `vX.Y.Z` etiketi oluşturup yayınla.
+- `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+Her durumda GitHub Actions macOS üzerinde test eder, `.dmg`/`.zip` paketlerini üretir, paketlenmiş uygulamayı açıp dener ve dosyaları Releases'e yükler.
 
 ## Lisans
 
