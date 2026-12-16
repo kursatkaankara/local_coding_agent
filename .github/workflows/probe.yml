@@ -4,6 +4,10 @@ on:
     branches: ['claude/**']
 jobs:
   probe:
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
-      - run: sw_vers && uname -m && node -v && xcodebuild -version
+      - run: sw_vers && uname -m && node -v && xcodebuild -version && sysctl hw.memsize && which sandbox-exec
