@@ -42,6 +42,8 @@ export interface RunnerOptions {
   permissionMode: PermissionMode;
   terminalTools?: string[];
   requireTerminal?: boolean;
+  /** Called once when the model wants to stop; a returned message is sent back and the loop continues. */
+  beforeFinish?: (text: string) => string | null;
 }
 
 export interface RunOutcome {
@@ -95,6 +97,9 @@ export class AgentRunner {
   private o: RunnerOptions;
   private callCounts = new Map<string, number>();
   private nudges = 0;
+  private finishChecked = false;
+  /** Do not stream the next reply: it may be a bare acknowledgement of a beforeFinish reminder. */
+  private quiet = false;
 
   constructor(opts: RunnerOptions) {
     this.o = opts;
@@ -135,9 +140,9 @@ export class AgentRunner {
       const result = await this.callModel(messages, this.o.tools, {
         onText: (d) => {
           const v = vis.push(d);
-          if (v) { ensureItem(); rt.updateItem(agentId, itemId, {}, { text: v }); }
+          if (v && !this.quiet) { ensureItem(); rt.updateItem(agentId, itemId, {}, { text: v }); }
         },
-        onThinking: (d) => { ensureItem(); rt.updateItem(agentId, itemId, {}, { thinking: d }); },
+        onThinking: (d) => { if (this.quiet) return; ensureItem(); rt.updateItem(agentId, itemId, {}, { thinking: d }); },
       });
       if (result.promptTokens) rt.reportTokens(agentId, result.promptTokens + result.completionTokens);
 
@@ -151,6 +156,13 @@ export class AgentRunner {
         text = text.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '').trim();
       }
       text = text.trim();
+      if (this.quiet) {
+        this.quiet = false;
+        if (!calls.length && /^\W*(ok|okay|tamam|done)\W*$/i.test(text)) {
+          messages.pop(); // the reminder; the previous answer stands
+          return { text: lastText, steps: step + 1, reason: 'done' };
+        }
+      }
       if (itemAdded) rt.updateItem(agentId, itemId, { text } as Partial<UIItem>);
       else if (text) rt.addItem(agentId, { type: 'assistant', id: itemId, text, thinking: result.thinking, ts: Date.now() });
 
@@ -170,6 +182,15 @@ export class AgentRunner {
           messages.pop();
           messages.push({ role: 'user', content: 'Continue: call the next tool, or give your final answer if the task is complete.' });
           continue;
+        }
+        if (this.o.beforeFinish && !this.finishChecked) {
+          this.finishChecked = true;
+          const nudge = this.o.beforeFinish(text);
+          if (nudge) {
+            messages.push({ role: 'user', content: nudge });
+            this.quiet = true;
+            continue;
+          }
         }
         return { text: lastText, steps: step + 1, reason: 'done' };
       }

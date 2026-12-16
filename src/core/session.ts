@@ -7,7 +7,7 @@ import type {
 import type { LLMProvider } from './llm/provider';
 import { AgentRunner, AbortError, type ModelCaps } from './agent';
 import { toolsForRole, type TeamRuntime } from './team';
-import { systemPrompt, INIT_PROMPT } from './prompts';
+import { systemPrompt, INIT_PROMPT, ULTRA_PLAN_REMINDER } from './prompts';
 import { ALL_TOOLS, type ApprovalAsk } from './tools';
 import { ProcessManager } from './tools/shell';
 import { makeDiff, readTextFile, relPath, Mutex } from './tools/util';
@@ -213,6 +213,7 @@ export class SessionRuntime implements TeamRuntime {
       if (!this.settings.model) throw new Error('Model seçilmedi. Ayarlar → Model bölümünden bir model seç.');
       const role = mode === 'ultra' ? 'planner' : 'main';
       repairMessages(this.data.rootMessages);
+      const turnStart = this.data.rootMessages.length;
       this.data.rootMessages.push({ role: 'user', content: this.pendingNote + content });
       this.pendingNote = '';
       if (mode === 'ultra') {
@@ -229,6 +230,11 @@ export class SessionRuntime implements TeamRuntime {
         maxSteps: role === 'main' ? Math.max(this.settings.maxSteps, 60) : this.settings.maxSteps,
         signal: this.abort.signal,
         permissionMode,
+        // Small models in Ultra mode sometimes "promise" to write files and stop without a plan.
+        beforeFinish: role !== 'planner' ? undefined : () => {
+          const planned = this.data.rootMessages.slice(turnStart).some((m) => m.tool_calls?.some((c) => c.name === 'submit_plan'));
+          return planned ? null : ULTRA_PLAN_REMINDER;
+        },
       });
       const out = await runner.run();
       if (out.reason === 'max_steps') {

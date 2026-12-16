@@ -133,3 +133,25 @@ test('recommend scales with RAM', () => {
   assert.equal(core.recommend(36).model, 'qwen3-coder:30b');
   assert.equal(core.recommend(8).model, 'qwen3:4b');
 });
+
+test('glob: "/"-prefixed and absolute patterns, missing folder', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { tmpDir } = await import('./helpers.mjs');
+  const ws = tmpDir('lca-glob-');
+  fs.mkdirSync(path.join(ws, 'src/lib'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'src/a.js'), '');
+  fs.writeFileSync(path.join(ws, 'src/lib/b.js'), '');
+  fs.writeFileSync(path.join(ws, 'README.md'), '');
+  const ctx = { workspace: ws, signal: new AbortController().signal };
+  const run = (args) => core.globTool.execute(args, ctx);
+  const lines = (r) => r.output.split('\n').sort();
+  assert.deepEqual(lines(await run({ pattern: '/**/*.js' })), ['src/a.js', 'src/lib/b.js']);
+  assert.deepEqual(lines(await run({ pattern: './src/*.js' })), ['src/a.js']);
+  assert.deepEqual(lines(await run({ pattern: '/**/*.js', path: 'src/lib' })), ['src/lib/b.js']);
+  assert.deepEqual(lines(await run({ pattern: path.join(ws, 'src') + '/**/*.js', path: 'src' })), ['src/a.js', 'src/lib/b.js']);
+  assert.deepEqual(lines(await run({ pattern: '*.md' })), ['README.md']);
+  const missing = await run({ pattern: '*.js', path: 'nope' });
+  assert.equal(missing.isError, true);
+  assert.match(missing.output, /klasör bulunamadı/);
+});

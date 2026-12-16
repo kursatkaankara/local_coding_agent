@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startMock, call, toolResults, lastMsg, sleep } from './mock-llm.mjs';
+import { startMock, call, toolResults, lastMsg, firstUser, sleep } from './mock-llm.mjs';
 import { makeApp, runTurn, itemsOfType, waitFor } from './helpers.mjs';
 
 const role = (req) => {
@@ -257,6 +257,49 @@ test('ultra mode: plan → parallel coders → review → fix → approve → su
   assert.deepEqual(itemsOfType(res, 'phase').map((p) => p.phase), ['plan', 'execute', 'review', 'fix', 'review', 'summary']);
   assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'Hepsi tamam. main.js çalışıyor.');
   assert.deepEqual(itemsOfType(res, 'turn-end')[0].changedFiles.sort(), ['a.js', 'b.js', 'main.js']);
+  app.shutdown();
+  await mock.close();
+});
+
+test('ultra mode: planner that stops without a plan is reminded once', async () => {
+  let plannerCalls = 0;
+  const brain = async (req) => {
+    const r = role(req);
+    const tr = toolResults(req);
+    if (r === 'planner') {
+      plannerCalls++;
+      if (firstUser(req).includes('evrenin')) return { content: /submit_plan now/.test(lastMsg(req).content) ? 'OK' : 'Bu bir soru, cevap: 42.' };
+      const last = lastMsg(req);
+      if (last.role === 'user' && /submit_plan now/.test(last.content)) {
+        return { tool_calls: [call('submit_plan', { summary: 'greet', tasks: [{ id: 't1', title: 'greet.js', agent: 'coder', instructions: 'greet.js yaz', files: ['greet.js'] }] })] };
+      }
+      if (!tr.length) return { content: 'greet.js dosyasını write_file ile oluşturacağım.' };
+      return { content: 'greet.js hazır.' };
+    }
+    if (r === 'coder') {
+      if (!tr.length) return { tool_calls: [call('write_file', { path: 'greet.js', content: 'module.exports = (n) => "Hello, " + n;\n' })] };
+      return { content: 'yazıldı' };
+    }
+    if (r === 'reviewer') return { tool_calls: [call('submit_review', { approved: true, summary: 'ok' })] };
+    return { content: '?' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace, dataDir } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'greet.js oluştur', 'ultra', 'yolo');
+  assert.ok(fs.existsSync(path.join(workspace, 'greet.js')));
+  assert.equal(itemsOfType(res, 'plan').length, 1);
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'greet.js hazır.');
+
+  // A pure question: the planner answers twice without a plan and the turn simply ends.
+  plannerCalls = 0;
+  const s2 = await app.createSession(workspace);
+  const res2 = await runTurn(app, s2.id, 'evrenin cevabı ne?', 'ultra', 'yolo');
+  assert.equal(plannerCalls, 2);
+  assert.deepEqual(itemsOfType(res2, 'assistant').map((i) => i.text), ['Bu bir soru, cevap: 42.']);
+  const saved = fs.readFileSync(path.join(dataDir, 'sessions', `${s2.id}.json`), 'utf8');
+  assert.ok(!saved.includes('submit_plan now'), 'reminder is not kept in history');
+  assert.equal(itemsOfType(res2, 'plan').length, 0);
   app.shutdown();
   await mock.close();
 });

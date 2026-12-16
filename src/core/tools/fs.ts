@@ -291,7 +291,16 @@ export const globTool: ToolDef = {
   label: (a) => String(a.pattern ?? ''),
   async execute(args, ctx) {
     const root = resolvePath(ctx.workspace, args.path);
-    let pattern = String(args.pattern ?? '**/*');
+    try {
+      if (!(await fs.stat(root)).isDirectory()) return { output: `Hata: bu bir klasör değil: ${args.path}`, isError: true };
+    } catch {
+      return { output: `Hata: klasör bulunamadı: ${args.path}. path vermeden (proje kökünden) aramayı dene.`, isError: true };
+    }
+    let pattern = String(args.pattern ?? '**/*').trim() || '**/*';
+    // Small models often write absolute or "/"-prefixed patterns: make them relative to the search root.
+    if (path.isAbsolute(pattern) && (pattern === root || pattern.startsWith(root + '/'))) pattern = pattern.slice(root.length);
+    pattern = pattern.replace(/^(\.\/|\/)+/, '');
+    if (!pattern) pattern = '**/*';
     if (!pattern.includes('/') && !pattern.startsWith('**')) pattern = '**/' + pattern;
     const isMatch = picomatch(pattern, { dot: true, nocase: true });
     const { entries } = await walk(ctx.workspace, root, { signal: ctx.signal });
