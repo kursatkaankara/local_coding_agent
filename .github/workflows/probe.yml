@@ -1,0 +1,9 @@
+name: probe
+on:
+  push:
+    branches: ['claude/**']
+jobs:
+  probe:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers && uname -m && node -v && xcodebuild -version
