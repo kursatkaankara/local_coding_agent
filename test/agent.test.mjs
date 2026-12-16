@@ -1,0 +1,313 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startMock, call, toolResults, lastMsg, sleep } from './mock-llm.mjs';
+import { makeApp, runTurn, itemsOfType, waitFor } from './helpers.mjs';
+
+const role = (req) => {
+  const s = req.system;
+  if (s.includes('compact technical summaries')) return 'summarizer';
+  if (s.includes('lead engineer (orchestrator)')) return 'planner';
+  if (s.includes('coder sub-agent')) return 'coder';
+  if (s.includes('reviewer/tester sub-agent')) return 'reviewer';
+  if (s.includes('explorer sub-agent')) return 'explorer';
+  return 'main';
+};
+
+// Simple single-agent brain: write file, run command, answer.
+function simpleBrain(req) {
+  const tr = toolResults(req);
+  if (tr.length === 0) return { thinking: 'Dosyayı oluşturmalıyım.', content: 'Dosyayı oluşturuyorum.', tool_calls: [call('write_file', { path: 'hello.txt', content: 'merhaba dünya\n' })] };
+  if (tr.length === 1) return { tool_calls: [call('run_command', { command: 'cat hello.txt' })] };
+  return { content: `Tamamlandı. Çıktı: ${tr[1].content.split('\n')[0]}` };
+}
+
+test('agent mode (Ollama API): tools, streaming, checkpoint and revert', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'hello.txt oluştur', 'agent', 'yolo');
+  assert.equal(fs.readFileSync(path.join(workspace, 'hello.txt'), 'utf8'), 'merhaba dünya\n');
+  const tools = itemsOfType(res, 'tool');
+  assert.deepEqual(tools.map((t) => t.name), ['write_file', 'run_command']);
+  assert.equal(tools[0].status, 'done');
+  assert.ok(tools[0].diff.patch.includes('+merhaba dünya'));
+  assert.match(tools[1].result, /merhaba dünya/);
+  const assistant = itemsOfType(res, 'assistant');
+  assert.equal(assistant[0].thinking, 'Dosyayı oluşturmalıyım.');
+  assert.match(assistant.at(-1).text, /Tamamlandı. Çıktı: merhaba dünya/);
+  const end = itemsOfType(res, 'turn-end')[0];
+  assert.deepEqual(end.changedFiles, ['hello.txt']);
+  assert.equal(res.title, 'hello.txt oluştur');
+  assert.ok(res.contextTokens > 0);
+  // root conversation history: user, assistant(tool), tool, assistant(tool), tool, assistant
+  assert.deepEqual(res.rootMessages.map((m) => m.role), ['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
+
+  const changes = await app.changes(s.id);
+  assert.equal(changes.length, 1);
+  const rv = await app.revert(s.id, end.turnId);
+  assert.equal(rv.ok, true);
+  assert.equal(fs.existsSync(path.join(workspace, 'hello.txt')), false);
+  assert.equal((await app.changes(s.id)).length, 0);
+  app.shutdown();
+  await mock.close();
+});
+
+test('agent mode (OpenAI-compatible API, streamed tool args)', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app, workspace } = await makeApp(mock.url + '/v1', { provider: 'openai' });
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'yap', 'agent', 'yolo');
+  assert.equal(fs.readFileSync(path.join(workspace, 'hello.txt'), 'utf8'), 'merhaba dünya\n');
+  assert.match(itemsOfType(res, 'assistant').at(-1).text, /Tamamlandı/);
+  app.shutdown();
+  await mock.close();
+});
+
+test('prompt-based tool calling for models without native tools', async () => {
+  const brain = (req) => {
+    assert.equal(req.tools.length, 0, 'no native tools should be sent');
+    assert.match(req.system, /<tool_call>/);
+    const last = lastMsg(req);
+    if (last.role === 'user' && !last.content.startsWith('<tool_result')) {
+      return { content: 'Bakıyorum.\n<tool_call>\n{"name": "write_file", "arguments": {"path": "p.txt", "content": "ok"}}\n</tool_call>' };
+    }
+    assert.match(last.content, /<tool_result name="write_file">/);
+    return { content: 'Bitti.' };
+  };
+  const mock = await startMock(brain, { capabilities: ['completion'] });
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'p.txt yaz', 'agent', 'yolo');
+  assert.equal(fs.readFileSync(path.join(workspace, 'p.txt'), 'utf8'), 'ok');
+  const a = itemsOfType(res, 'assistant');
+  assert.equal(a[0].text, 'Bakıyorum.');
+  assert.equal(a.at(-1).text, 'Bitti.');
+  app.shutdown();
+  await mock.close();
+});
+
+test('falls back to prompt tools when server says "does not support tools"', async () => {
+  let errored = false;
+  const brain = (req) => {
+    if (req.tools.length) { errored = true; return { error: 'registry.ollama.ai/library/x does not support tools', status: 400 }; }
+    const last = lastMsg(req);
+    if (!last.content.startsWith('<tool_result')) return { content: '<tool_call>{"name":"list_dir","arguments":{}}</tool_call>' };
+    return { content: 'Klasör listelendi.' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'listele', 'agent', 'yolo');
+  assert.ok(errored);
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'Klasör listelendi.');
+  app.shutdown();
+  await mock.close();
+});
+
+test('ask mode: approval required for writes; deny and allow', async () => {
+  const brain = (req) => {
+    const tr = toolResults(req);
+    if (tr.length === 0) return { tool_calls: [call('write_file', { path: 'a.txt', content: 'A' })] };
+    if (tr.length === 1) return { tool_calls: [call('write_file', { path: 'b.txt', content: 'B' })] };
+    return { content: tr.map((t) => t.content.slice(0, 40)).join(' | ') };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  let n = 0;
+  const res = await runTurn(app, s.id, 'iki dosya yaz', 'agent', 'ask', (ev) => {
+    if (ev.type === 'approval.request') {
+      n++;
+      assert.ok(ev.request.diff.patch.includes(n === 1 ? '+A' : '+B'));
+      setTimeout(() => app.approve(ev.request.id, n === 1 ? { allow: false, feedback: 'olmaz' } : { allow: true }), 10);
+    }
+  });
+  assert.equal(n, 2);
+  assert.equal(fs.existsSync(path.join(workspace, 'a.txt')), false);
+  assert.equal(fs.readFileSync(path.join(workspace, 'b.txt'), 'utf8'), 'B');
+  const tools = itemsOfType(res, 'tool');
+  assert.equal(tools[0].status, 'denied');
+  assert.equal(tools[1].status, 'done');
+  assert.match(res.rootMessages[2].content, /denied.*olmaz/s);
+  app.shutdown();
+  await mock.close();
+});
+
+test('stop aborts a running turn', async () => {
+  const brain = async () => ({ delay: 3000, content: 'çok yavaş' });
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const done = waitFor(app, (ev) => ev.type === 'session.status' && ev.running === false);
+  await app.send(s.id, 'yavaş', 'agent', 'yolo');
+  await sleep(200);
+  const t0 = Date.now();
+  await app.stop(s.id);
+  await done;
+  assert.ok(Date.now() - t0 < 2000);
+  const res = await app.getSession(s.id);
+  assert.ok(itemsOfType(res, 'notice').some((n) => n.text === 'Durduruldu.'));
+  app.shutdown();
+  await mock.close();
+});
+
+test('delegate: parallel explorer sub-agents', async () => {
+  const brain = async (req) => {
+    const r = role(req);
+    if (r === 'explorer') {
+      const tr = toolResults(req);
+      if (!tr.length) return { delay: 150, tool_calls: [call('list_dir', {})] };
+      return { delay: 150, content: `Rapor: ${req.messages[0].content.split('\n')[0]}` };
+    }
+    const tr = toolResults(req);
+    if (!tr.length) {
+      return { tool_calls: [call('delegate', { tasks: [
+        { agent: 'explorer', title: 'Yapıyı incele', instructions: 'GÖREV-A: yapıyı incele' },
+        { agent: 'explorer', title: 'Testleri bul', instructions: 'GÖREV-B: testleri bul' },
+      ] })] };
+    }
+    return { content: 'Özet: ' + tr[0].content.replace(/\n/g, ' ') };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url);
+  fs.writeFileSync(path.join(workspace, 'x.js'), '1');
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'projeyi analiz et', 'agent', 'yolo');
+  const agents = Object.values(res.agents);
+  assert.equal(agents.length, 2);
+  assert.ok(agents.every((a) => a.status === 'done'));
+  // ran in parallel
+  const [a, b] = agents;
+  assert.ok(a.startedAt < b.endedAt && b.startedAt < a.endedAt, 'sub-agents should overlap');
+  const final = itemsOfType(res, 'assistant').at(-1).text;
+  assert.match(final, /GÖREV-A/);
+  assert.match(final, /GÖREV-B/);
+  assert.equal(itemsOfType(res, 'agents').length, 1);
+  app.shutdown();
+  await mock.close();
+});
+
+test('ultra mode: plan → parallel coders → review → fix → approve → summary', async () => {
+  let reviews = 0;
+  const brain = async (req) => {
+    const r = role(req);
+    const tr = toolResults(req);
+    if (r === 'planner') {
+      if (!tr.length) return { content: 'Önce bakayım.', tool_calls: [call('list_dir', {})] };
+      if (tr.length === 1) {
+        return { tool_calls: [call('submit_plan', {
+          summary: 'İki modül yaz',
+          tasks: [
+            { id: 't1', title: 'a modülü', agent: 'coder', instructions: 'a.js oluştur: module.exports = 1', files: ['a.js'] },
+            { id: 't2', title: 'b modülü', agent: 'coder', instructions: 'b.js oluştur', files: ['b.js'] },
+            { id: 't3', title: 'main', agent: 'coder', instructions: 'main.js oluştur', files: ['main.js'], depends_on: ['t1', 't2'] },
+          ],
+          verification: ['node main.js'],
+        })] };
+      }
+      const res = tr[tr.length - 1].content;
+      assert.match(res, /Execution finished/);
+      return { content: 'Hepsi tamam. main.js çalışıyor.' };
+    }
+    if (r === 'coder') {
+      const task = req.messages[0].content;
+      const m = task.match(/YOUR TASK \((\w+)\)/);
+      const id = m ? m[1] : 'fix';
+      if (!tr.length) {
+        if (id === 't1') return { delay: 200, tool_calls: [call('write_file', { path: 'a.js', content: 'module.exports = 1;\n' })] };
+        if (id === 't2') return { delay: 200, tool_calls: [call('write_file', { path: 'b.js', content: 'module.exports = 1;\n' })] };
+        if (id === 't3') {
+          assert.match(task, /Reports from tasks you depend on/);
+          return { tool_calls: [call('write_file', { path: 'main.js', content: "console.log(require('./a') + require('./b'));\n" })] };
+        }
+        assert.match(task, /reviewer found/);
+        return { tool_calls: [call('edit_file', { path: 'b.js', old_string: 'module.exports = 1;', new_string: 'module.exports = 2;' })] };
+      }
+      return { delay: 50, content: `${id} bitti` };
+    }
+    if (r === 'reviewer') {
+      if (!tr.length) return { tool_calls: [call('run_command', { command: 'node main.js' })] };
+      reviews++;
+      const out = tr[0].content;
+      if (out.startsWith('3')) return { tool_calls: [call('submit_review', { approved: true, summary: 'Çıktı 3, doğru.' })] };
+      return { tool_calls: [call('submit_review', { approved: false, summary: 'Çıktı yanlış', issues: [{ title: 'b değeri', details: 'b.js 2 döndürmeli', files: ['b.js'] }] })] };
+    }
+    return { content: '?' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url, { maxFixRounds: 2 });
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'toplama programı yaz', 'ultra', 'yolo');
+  assert.equal(fs.readFileSync(path.join(workspace, 'b.js'), 'utf8'), 'module.exports = 2;\n');
+  assert.equal(reviews, 2);
+  const agents = Object.values(res.agents);
+  const t1 = agents.find((a) => a.title.startsWith('t1'));
+  const t2 = agents.find((a) => a.title.startsWith('t2'));
+  const t3 = agents.find((a) => a.title.startsWith('t3'));
+  assert.ok(t1.startedAt < t2.endedAt && t2.startedAt < t1.endedAt, 't1 and t2 should run in parallel');
+  assert.ok(t3.startedAt >= Math.max(t1.endedAt, t2.endedAt), 't3 waits for deps');
+  const plan = itemsOfType(res, 'plan')[0].plan;
+  assert.equal(plan.tasks.length, 4); // 3 + 1 fix
+  assert.ok(plan.tasks.every((t) => t.status === 'done'));
+  const reviewsItems = itemsOfType(res, 'review');
+  assert.equal(reviewsItems.length, 2);
+  assert.equal(reviewsItems[1].review.approved, true);
+  assert.deepEqual(itemsOfType(res, 'phase').map((p) => p.phase), ['plan', 'execute', 'review', 'fix', 'review', 'summary']);
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'Hepsi tamam. main.js çalışıyor.');
+  assert.deepEqual(itemsOfType(res, 'turn-end')[0].changedFiles.sort(), ['a.js', 'b.js', 'main.js']);
+  app.shutdown();
+  await mock.close();
+});
+
+test('context compaction summarizes old messages', async () => {
+  let summarized = false;
+  const brain = (req) => {
+    if (role(req) === 'summarizer') { summarized = true; return { content: 'ÖZET: dosyalar okundu.' }; }
+    const tr = toolResults(req);
+    if (tr.length < 6) return { tool_calls: [call('read_file', { path: 'big.txt', offset: tr.length * 100 + 1, limit: 100 })] };
+    return { content: 'okudum' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url, { contextLength: 6000 });
+  fs.writeFileSync(path.join(workspace, 'big.txt'), Array.from({ length: 1000 }, (_, i) => `satır ${i} ${'x'.repeat(60)}`).join('\n'));
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'big.txt oku', 'agent', 'yolo');
+  assert.ok(summarized, 'summarizer should run');
+  assert.ok(res.rootMessages[0].content.includes('ÖZET'));
+  assert.ok(itemsOfType(res, 'notice').some((n) => /özetlendi/.test(n.text)));
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'okudum');
+  app.shutdown();
+  await mock.close();
+});
+
+test('session persistence: reload from disk', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app, workspace, dataDir } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  await runTurn(app, s.id, 'hello', 'agent', 'yolo');
+  app.shutdown();
+  const { core } = await import('./helpers.mjs');
+  const app2 = new core.CoreApp(dataDir, 'test');
+  app2.init();
+  const list = app2.listSessions(workspace);
+  assert.equal(list.length, 1);
+  const again = await app2.getSession(s.id);
+  assert.equal(again.items.filter((i) => i.type === 'tool').length, 2);
+  await mock.close();
+});
+
+test('model pull streams progress', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app } = await makeApp(mock.url);
+  const done = waitFor(app, (ev) => ev.type === 'pull.progress' && ev.done);
+  await app.pullModel('qwen3:8b');
+  const ev = await done;
+  assert.equal(ev.status, 'success');
+  const models = await app.listModels();
+  assert.equal(models[0].name, 'mock:latest');
+  const ping = await app.ping();
+  assert.equal(ping.ok, true);
+  await mock.close();
+});

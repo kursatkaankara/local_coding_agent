@@ -1,0 +1,43 @@
+{
+  "name": "local-coding-agent",
+  "productName": "Local Coding Agent",
+  "version": "1.0.0",
+  "description": "Mac için yerel LLM ile çalışan, alt ajanlı (multi-agent) kodlama asistanı",
+  "main": "dist/main.cjs",
+  "private": true,
+  "license": "MIT",
+  "author": "Local Coding Agent",
+  "scripts": {
+    "build:node": "node scripts/build.mjs",
+    "build:renderer": "vite build --config vite.config.mts",
+    "build": "npm run build:renderer && npm run build:node",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "web": "node dist/server.cjs",
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/picomatch": "^4.0.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "diff": "^9.0.0",
+    "dompurify": "^3.5.1",
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "highlight.js": "^11.13.0",
+    "ignore": "^7.0.18",
+    "jsonrepair": "^3.15.0",
+    "marked": "^18.4.2",
+    "picomatch": "^4.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4",
+    "ws": "^8.23.3"
+  }
+}
