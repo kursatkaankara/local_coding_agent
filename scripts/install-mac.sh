@@ -1,0 +1,51 @@
+#!/bin/bash
+# Local Coding Agent - macOS installer
+#   curl -fsSL https://github.com/kursatkaankara/local_coding_agent/releases/latest/download/install-mac.sh | bash
+# Options (after "bash -s --"):  --no-ollama   do not install Ollama
+set -euo pipefail
+
+REPO="kursatkaankara/local_coding_agent"
+APP_NAME="Local Coding Agent"
+INSTALL_OLLAMA=1
+for a in "$@"; do [ "$a" = "--no-ollama" ] && INSTALL_OLLAMA=0; done
+
+bold() { printf "\033[1m%s\033[0m\n" "$1"; }
+[ "$(uname -s)" = "Darwin" ] || { echo "Bu betik sadece macOS içindir."; exit 1; }
+
+ARCH="$(uname -m)"
+[ "$ARCH" = "x86_64" ] && ARCH="x64"
+if [ "$ARCH" = "x64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then ARCH="arm64"; fi
+
+bold "→ Son sürüm aranıyor ($ARCH)…"
+URL="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep -o "https://[^\"]*mac-${ARCH}\.zip" | head -1 || true)"
+if [ -z "$URL" ]; then echo "İndirme bağlantısı bulunamadı. https://github.com/$REPO/releases adresine bak."; exit 1; fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+bold "→ İndiriliyor: $URL"
+curl -fL --progress-bar "$URL" -o "$TMP/app.zip"
+ditto -x -k "$TMP/app.zip" "$TMP/x"
+
+DEST="/Applications"
+[ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
+if pgrep -xq "$APP_NAME"; then osascript -e "quit app \"$APP_NAME\"" >/dev/null 2>&1 || true; sleep 1; fi
+rm -rf "$DEST/$APP_NAME.app"
+ditto "$TMP/x/$APP_NAME.app" "$DEST/$APP_NAME.app"
+# The app is ad-hoc signed (not notarized): remove the download quarantine flag so it opens normally.
+xattr -dr com.apple.quarantine "$DEST/$APP_NAME.app" 2>/dev/null || true
+bold "✓ Kuruldu: $DEST/$APP_NAME.app"
+
+if [ "$INSTALL_OLLAMA" = "1" ]; then
+  if command -v ollama >/dev/null 2>&1 || [ -d "/Applications/Ollama.app" ]; then
+    bold "✓ Ollama zaten kurulu"
+  elif command -v brew >/dev/null 2>&1; then
+    bold "→ Ollama kuruluyor (Homebrew)…"
+    brew install ollama
+    brew services start ollama || true
+  else
+    echo "Ollama bulunamadı ve Homebrew yok. https://ollama.com/download adresinden Ollama'yı kur."
+  fi
+fi
+
+bold "→ Uygulama açılıyor. İlk açılışta kurulum sihirbazı sana uygun modeli önerecek."
+open "$DEST/$APP_NAME.app"

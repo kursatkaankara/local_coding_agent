@@ -97,3 +97,9 @@ export function lastMsg(req) { return req.messages[req.messages.length - 1]; }
 export function toolResults(req) { return req.messages.filter((m) => m.role === 'tool'); }
 export function firstUser(req) { return req.messages.find((m) => m.role === 'user')?.content ?? ''; }
 export function call(name, args) { return { name, arguments: args }; }
+/** tool results that came after the most recent real user message */
+export function turnToolResults(req) {
+  let i = req.messages.length - 1;
+  while (i >= 0 && !(req.messages[i].role === 'user' && !String(req.messages[i].content).startsWith('<tool_result'))) i--;
+  return req.messages.slice(i + 1).filter((m) => m.role === 'tool');
+}

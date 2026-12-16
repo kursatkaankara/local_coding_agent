@@ -102,6 +102,10 @@ app.on('second-instance', () => {
   if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); }
 });
 
+// Smoke test mode for CI: start, render the UI, report and quit.
+const SMOKE = !!process.env.LCA_SMOKE_TEST;
+if (SMOKE) app.setPath('userData', path.join(app.getPath('temp'), `lca-smoke-${process.pid}`));
+
 app.whenReady().then(async () => {
   await loadShellEnv();
   core = new CoreApp(app.getPath('userData'), typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : app.getVersion());
@@ -109,6 +113,21 @@ app.whenReady().then(async () => {
   server = await startServer(core, { staticDir: path.join(__dirname, 'renderer') });
   buildMenu();
   createWindow();
+  if (SMOKE && mainWindow) {
+    const win = mainWindow;
+    const timeout = setTimeout(() => { console.log('SMOKE_FAIL timeout'); app.exit(1); }, 30000);
+    win.webContents.once('did-finish-load', async () => {
+      await new Promise((r) => setTimeout(r, 3000));
+      const ok = await win.webContents.executeJavaScript(
+        `JSON.stringify({ app: !!document.querySelector('.app'), sidebar: !!document.querySelector('.sidebar'), composer: !!document.querySelector('.composer textarea'), modal: document.querySelector('.modal h2')?.textContent ?? null, conn: !document.querySelector('.conn-banner') })`,
+      );
+      console.log('SMOKE_RESULT', ok);
+      const r = JSON.parse(ok);
+      clearTimeout(timeout);
+      console.log(r.app && r.sidebar && r.composer && r.conn ? 'SMOKE_OK' : 'SMOKE_FAIL');
+      app.exit(r.app && r.sidebar && r.composer && r.conn ? 0 : 1);
+    });
+  }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

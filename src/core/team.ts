@@ -85,7 +85,8 @@ export async function runAgent(rt: TeamRuntime, agentId: string, role: AgentRole
   });
   try {
     const out = await runner.run();
-    let report = out.text || '(no report)';
+    let report = out.text || '(rapor yok)';
+    if (out.terminal?.name === 'submit_review') report = formatReview(normalizeReview(out.terminal.args, out.text));
     if (out.reason === 'max_steps') report += '\n\n(Note: this agent hit its step limit before finishing.)';
     rt.updateAgent(agentId, { status: 'done', endedAt: Date.now(), result: report });
     return { agentId, status: 'done', report, terminal: out.terminal };
