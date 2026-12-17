@@ -39,34 +39,6 @@ jobs:
       - name: macOS sandbox check
         run: node scripts/sandbox-check.mjs
 
-  ollama-e2e:
-    name: Real Ollama E2E (small model)
-    runs-on: macos-15
-    timeout-minutes: 40
-    continue-on-error: true
-    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build:node
-      - name: Install and start Ollama
-        run: |
-          brew install ollama
-          (OLLAMA_NUM_PARALLEL=2 ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
-          ollama pull qwen3:1.7b
-      - name: Agent scenarios against real model
-        run: node scripts/ollama-e2e.mjs
-        env:
-          OLLAMA_MODEL: qwen3:1.7b
-      - name: Ollama log
-        if: always()
-        run: tail -n 60 "$RUNNER_TEMP/ollama.log" || true
-
   package:
     name: Package (dmg + zip, arm64 + x64)
     needs: test

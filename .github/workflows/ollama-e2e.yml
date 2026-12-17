@@ -1,0 +1,63 @@
+name: Real Ollama E2E
+
+# Runs the agent against a real Ollama server and a small model on a GPU-less macOS runner.
+# Integration problems (API errors, tool calls not executed, hangs) fail the job.
+# A tiny model getting a task wrong is reported as a warning in the job summary, not a failure.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/core/**'
+      - 'scripts/ollama-e2e.mjs'
+      - 'scripts/build.mjs'
+      - 'package-lock.json'
+      - '.github/workflows/ollama-e2e.yml'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Ollama model (CPU only on CI runners: keep it small)'
+        required: false
+        default: 'qwen3:1.7b'
+      strict:
+        description: 'Fail when the model does not solve a task'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Real Ollama E2E (${{ inputs.model || 'qwen3:1.7b' }})
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:node
+      - name: Install and start Ollama
+        run: |
+          brew install ollama
+          (OLLAMA_NUM_PARALLEL=2 ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          ollama pull "$OLLAMA_MODEL"
+        env:
+          OLLAMA_MODEL: ${{ inputs.model || 'qwen3:1.7b' }}
+      - name: Agent scenarios against real model
+        run: node scripts/ollama-e2e.mjs
+        env:
+          OLLAMA_MODEL: ${{ inputs.model || 'qwen3:1.7b' }}
+          E2E_STRICT: ${{ inputs.strict && '1' || '' }}
+          E2E_SCENARIO_TIMEOUT_SEC: '1200'
+      - name: Ollama log
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP/ollama.log" || true

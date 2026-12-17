@@ -153,7 +153,7 @@ npm run dist:mac
 ```
 
 - `npm test` — sahte (mock) LLM sunucusuyla birim ve entegrasyon testleri (Ollama ve OpenAI API'leri, istem modu, onaylar, durdurma, paralel alt ajanlar, Ultra akışı, sıkıştırma, kalıcılık).
-- `node scripts/ollama-e2e.mjs` — gerçek bir Ollama modeline karşı uçtan uca senaryolar (`OLLAMA_MODEL=qwen3:1.7b`).
+- `node scripts/ollama-e2e.mjs` — gerçek bir Ollama modeline karşı uçtan uca senaryolar (`OLLAMA_MODEL=qwen3:1.7b`). Entegrasyon hataları (API hatası, araç çağrısının çalışmaması, takılma) testi başarısız yapar; küçük modelin görevi yanlış çözmesi yalnızca uyarıdır (`E2E_STRICT=1` ile hataya çevrilir). CI'da ayrı bir iş akışıdır (**Real Ollama E2E**): ajan çekirdeği değişince çalışır, Actions sekmesinden başka bir modelle elle de başlatılabilir.
 - `node scripts/ui-smoke.mjs <klasör>` — Playwright ile arayüz testi ve ekran görüntüleri.
 - `npm run dist:mac` — `release/` altına `.dmg` ve `.zip` (arm64 + x64) üretir (macOS gerekir).
 

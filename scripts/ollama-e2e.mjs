@@ -1,5 +1,11 @@
 // End-to-end test against a REAL Ollama server and small model (used in CI on macOS).
 //   OLLAMA_MODEL=qwen3:1.7b node scripts/ollama-e2e.mjs
+//
+// Two kinds of checks:
+//  - integration (always fatal): the app talks to Ollama, the model's tool calls are executed,
+//    no API/LLM errors, every scenario finishes within its time limit.
+//  - task outcome (did the model actually solve the task): a tiny CPU-only model in CI often
+//    gets these wrong, so they are reported as warnings. Set E2E_STRICT=1 to make them fatal.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,15 +20,19 @@ fs.writeFileSync(path.join(ws, 'math.js'), 'function add(a, b) {\n  return a - b
 
 const app = new CoreApp(dataDir, 'e2e');
 app.init();
-await app.saveSettings({ model, contextLength: 8192, think: 'off', setupDone: true, maxSteps: 12, maxParallelAgents: 2 });
+await app.saveSettings({ ...(process.env.E2E_BASE_URL ? { baseUrl: process.env.E2E_BASE_URL } : {}), model, contextLength: 8192, think: 'off', setupDone: true, maxSteps: 12, maxParallelAgents: 2 });
 console.log('ping:', await app.ping());
 console.log('models:', (await app.listModels()).map((m) => m.name));
 console.log('caps:', await app.modelInfo(model));
 
+const STRICT = process.env.E2E_STRICT === '1';
+const SCENARIO_TIMEOUT_MS = Number(process.env.E2E_SCENARIO_TIMEOUT_SEC ?? 1200) * 1000;
+
 function waitDone(id) {
   return new Promise((resolve) => {
+    const timer = setTimeout(() => { off(); resolve(false); }, SCENARIO_TIMEOUT_MS);
     const off = app.on((ev) => {
-      if (ev.type === 'session.status' && ev.sessionId === id && !ev.running) { off(); resolve(); }
+      if (ev.type === 'session.status' && ev.sessionId === id && !ev.running) { clearTimeout(timer); off(); resolve(true); }
     });
   });
 }
@@ -36,20 +46,34 @@ function dump(s) {
   }
 }
 
-let failures = 0;
+const results = [];
 async function scenario(name, prompt, mode, check) {
   const s = await app.createSession(ws);
   const t0 = Date.now();
   const done = waitDone(s.id);
   await app.send(s.id, prompt, mode, 'yolo');
-  await done;
+  const finished = await done;
+  if (!finished) { await app.stop(s.id); await new Promise((r) => setTimeout(r, 2000)); }
   const res = await app.getSession(s.id);
-  console.log(`\n=== ${name} (${mode}) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  const secs = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(`\n=== ${name} (${mode}) in ${secs}s`);
   dump(res);
   for (const a of Object.values(res.agents)) console.log(`  [agent] ${a.role} ${a.title}: ${a.status}`);
-  const ok = check(res);
-  console.log(ok ? `PASS ${name}` : `FAIL ${name}`);
-  if (!ok) failures++;
+
+  const all = [...res.items, ...Object.values(res.agents).flatMap((a) => a.items)];
+  const errors = all.filter((i) => i.type === 'error').map((i) => i.text);
+  const toolRuns = all.filter((i) => i.type === 'tool' && (i.status === 'done' || i.status === 'error'));
+  const integration = [];
+  if (!finished) integration.push(`did not finish within ${SCENARIO_TIMEOUT_MS / 1000}s`);
+  if (errors.length) integration.push(`errors: ${errors.join(' | ')}`);
+  if (!toolRuns.length) integration.push('the model made no tool call that the app executed');
+  const solved = finished && !!check(res);
+
+  const status = integration.length ? 'FAIL' : solved ? 'PASS' : 'WARN';
+  results.push({ name, mode, secs, status, detail: integration.join('; ') || (solved ? '' : 'model did not complete the task correctly') });
+  if (status === 'FAIL') console.log(`FAIL ${name}: ${integration.join('; ')}`);
+  else if (status === 'WARN') console.log(`WARN ${name}: task outcome not as expected (model quality)`);
+  else console.log(`PASS ${name}`);
 }
 
 await scenario('create file', 'Create a file named hello.txt that contains exactly the text: hello world', 'agent',
@@ -62,5 +86,19 @@ await scenario('ultra', 'Create a file greet.js that exports a function greet(na
   (r) => fs.existsSync(path.join(ws, 'greet.js')) || r.items.some((i) => i.type === 'plan'));
 
 app.shutdown();
-console.log(`\n${failures ? `${failures} scenario(s) failed` : 'all scenarios passed'}`);
-process.exit(failures ? 1 : 0);
+
+const fails = results.filter((r) => r.status === 'FAIL');
+const warns = results.filter((r) => r.status === 'WARN');
+console.log(`\nintegration failures: ${fails.length}, task-outcome warnings: ${warns.length}`);
+if (process.env.GITHUB_ACTIONS) {
+  for (const w of warns) console.log(`::warning title=E2E ${w.name}::${model} did not complete "${w.name}" correctly (model quality, not an integration error)`);
+  for (const f of fails) console.log(`::error title=E2E ${f.name}::${f.detail}`);
+}
+if (process.env.GITHUB_STEP_SUMMARY) {
+  const icon = { PASS: '✅', WARN: '⚠️', FAIL: '❌' };
+  const rows = results.map((r) => `| ${icon[r.status]} ${r.status} | ${r.name} (${r.mode}) | ${r.secs}s | ${r.detail} |`).join('\n');
+  fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+    `### Real Ollama E2E — \`${model}\`\n\n| Result | Scenario | Time | Detail |\n|---|---|---|---|\n${rows}\n\n` +
+    `⚠️ = the app worked but the small model did not solve the task (not counted as a failure unless E2E_STRICT=1).\n`);
+}
+process.exit(fails.length || (STRICT && warns.length) ? 1 : 0);
