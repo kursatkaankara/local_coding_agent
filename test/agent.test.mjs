@@ -340,6 +340,30 @@ test('ultra mode: silent planner falls back to a single coder task', async () =>
   await mock.close();
 });
 
+test('ultra mode: planner that runs out of steps exploring falls back to a single task', async () => {
+  const brain = async (req) => {
+    const r = role(req);
+    const tr = toolResults(req);
+    if (r === 'planner') {
+      if (!tr.some((t) => /Execution finished/.test(t.content))) return { tool_calls: [call('list_dir', { path: '.', depth: tr.length + 1 })] };
+      return { content: 'Bitti.' };
+    }
+    if (r === 'coder') return tr.length ? { content: 'yazıldı' } : { tool_calls: [call('write_file', { path: 'x.js', content: '1\n' })] };
+    if (r === 'reviewer') return { tool_calls: [call('submit_review', { approved: true, summary: 'ok' })] };
+    return { content: '?' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace } = await makeApp(mock.url, { maxSteps: 3 });
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'x.js yaz', 'ultra', 'yolo');
+  assert.ok(itemsOfType(res, 'notice').some((n) => /plan üretemedi/.test(n.text)));
+  assert.ok(!itemsOfType(res, 'notice').some((n) => /Adım sınırına/.test(n.text)));
+  assert.ok(fs.existsSync(path.join(workspace, 'x.js')));
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'Bitti.');
+  app.shutdown();
+  await mock.close();
+});
+
 test('agent mode: a turn with no output at all shows a notice', async () => {
   let calls = 0;
   const mock = await startMock(async () => { calls++; return { content: '' }; });

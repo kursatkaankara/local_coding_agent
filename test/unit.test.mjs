@@ -155,3 +155,9 @@ test('glob: "/"-prefixed and absolute patterns, missing folder', async () => {
   assert.equal(missing.isError, true);
   assert.match(missing.output, /klasör bulunamadı/);
 });
+
+test('glob: pattern written into "path" is moved to "pattern"', () => {
+  assert.deepEqual(core.globTool.normalizeArgs({ path: 'src/**/*.js' }), { pattern: 'src/**/*.js', path: undefined });
+  assert.deepEqual(core.globTool.normalizeArgs({ pattern: '*.ts', path: 'src' }), { pattern: '*.ts', path: 'src' });
+  assert.deepEqual(core.globTool.normalizeArgs({ path: 'src' }), { path: 'src' });
+});

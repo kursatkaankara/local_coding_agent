@@ -289,6 +289,13 @@ export const globTool: ToolDef = {
     required: ['pattern'],
   },
   label: (a) => String(a.pattern ?? ''),
+  normalizeArgs(a) {
+    // {"path": "src/**/*.js"} without a pattern: the glob was put in the wrong field.
+    if ((a.pattern === undefined || a.pattern === null || a.pattern === '') && typeof a.path === 'string' && /[*?[{]/.test(a.path)) {
+      return { ...a, pattern: a.path, path: undefined };
+    }
+    return a;
+  },
   async execute(args, ctx) {
     const root = resolvePath(ctx.workspace, args.path);
     try {

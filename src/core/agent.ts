@@ -294,7 +294,8 @@ export class AgentRunner {
     const { rt, agentId } = this.o;
     const tool = this.o.tools.find((t) => t.name === call.name);
     const itemId = uid();
-    const args = call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+    let args = call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+    if (tool?.normalizeArgs) args = call.arguments = tool.normalizeArgs(args);
     if (!tool) {
       const available = this.o.tools.map((t) => t.name).join(', ');
       return `Error: unknown tool "${call.name}". Available tools: ${available}`;

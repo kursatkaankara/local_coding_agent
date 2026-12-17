@@ -236,8 +236,9 @@ export class SessionRuntime implements TeamRuntime {
       const turnMsgs = () => this.data.rootMessages.slice(turnStart);
       const planned = () => turnMsgs().some((m) => m.tool_calls?.some((c) => c.name === 'submit_plan'));
       let out = await runner.run();
-      if (role === 'planner' && out.reason === 'done' && out.finalEmpty && !planned()) {
-        // The planner went silent without a plan (e.g. it kept calling tools it does not have).
+      if (role === 'planner' && !planned() && ((out.reason === 'done' && out.finalEmpty) || out.reason === 'max_steps')) {
+        // The planner went silent without a plan (e.g. it kept calling tools it does not have),
+        // or used up its steps exploring.
         // Drop the empty replies and nudges, then run the request as a single coder task.
         const msgs = this.data.rootMessages;
         while (msgs.length > turnStart + 1) {

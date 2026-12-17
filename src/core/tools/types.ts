@@ -42,6 +42,8 @@ export interface ToolDef {
   parameters: Record<string, any>;
   /** Short human readable label for UI */
   label(args: Record<string, any>): string;
+  /** Fixes common argument mistakes of small models before validation (e.g. a pattern passed as path). */
+  normalizeArgs?(args: Record<string, any>): Record<string, any>;
   /** Preview used for approval prompts (e.g. diff of a pending edit) */
   preview?(args: Record<string, any>, ctx: ToolContext): Promise<{ diff?: ToolItemDiff; detail?: string }>;
   execute(args: Record<string, any>, ctx: ToolContext): Promise<ToolResult>;
