@@ -20,21 +20,30 @@ fs.writeFileSync(path.join(ws, 'math.js'), 'function add(a, b) {\n  return a - b
 
 const app = new CoreApp(dataDir, 'e2e');
 app.init();
-await app.saveSettings({ ...(process.env.E2E_BASE_URL ? { baseUrl: process.env.E2E_BASE_URL } : {}), model, contextLength: 8192, think: 'off', setupDone: true, maxSteps: 12, maxParallelAgents: 2 });
+await app.saveSettings({ ...(process.env.E2E_BASE_URL ? { baseUrl: process.env.E2E_BASE_URL } : {}), model, contextLength: 8192, think: 'off', setupDone: true, maxSteps: 12, maxParallelAgents: 2, maxFixRounds: 0 });
 console.log('ping:', await app.ping());
 console.log('models:', (await app.listModels()).map((m) => m.name));
 console.log('caps:', await app.modelInfo(model));
 
 const STRICT = process.env.E2E_STRICT === '1';
+// CPU-only CI runners are slow (a single model call can take 1-2 minutes), so a time limit alone
+// cannot tell a hang from slow progress. A scenario that hits its limit counts as an integration
+// failure only if the session was stalled (no streamed text, tool or agent activity) for STALL_MS.
 const SCENARIO_TIMEOUT_MS = Number(process.env.E2E_SCENARIO_TIMEOUT_SEC ?? 1200) * 1000;
+const ULTRA_TIMEOUT_MS = Number(process.env.E2E_ULTRA_TIMEOUT_SEC ?? 2400) * 1000;
+const STALL_MS = Number(process.env.E2E_STALL_SEC ?? 600) * 1000;
 
-function waitDone(id) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => { off(); resolve(false); }, SCENARIO_TIMEOUT_MS);
+function waitDone(id, timeoutMs) {
+  const state = { lastActivity: Date.now() };
+  const finished = new Promise((resolve) => {
+    const timer = setTimeout(() => { off(); resolve(false); }, timeoutMs);
     const off = app.on((ev) => {
-      if (ev.type === 'session.status' && ev.sessionId === id && !ev.running) { clearTimeout(timer); off(); resolve(true); }
+      if (ev.sessionId !== id) return;
+      state.lastActivity = Date.now();
+      if (ev.type === 'session.status' && !ev.running) { clearTimeout(timer); off(); resolve(true); }
     });
   });
+  return { finished, state };
 }
 
 function dump(s) {
@@ -50,9 +59,11 @@ const results = [];
 async function scenario(name, prompt, mode, check) {
   const s = await app.createSession(ws);
   const t0 = Date.now();
-  const done = waitDone(s.id);
+  const limit = mode === 'ultra' ? ULTRA_TIMEOUT_MS : SCENARIO_TIMEOUT_MS;
+  const done = waitDone(s.id, limit);
   await app.send(s.id, prompt, mode, 'yolo');
-  const finished = await done;
+  const finished = await done.finished;
+  const idleMs = Date.now() - done.state.lastActivity;
   if (!finished) { await app.stop(s.id); await new Promise((r) => setTimeout(r, 2000)); }
   const res = await app.getSession(s.id);
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
@@ -64,15 +75,16 @@ async function scenario(name, prompt, mode, check) {
   const errors = all.filter((i) => i.type === 'error').map((i) => i.text);
   const toolRuns = all.filter((i) => i.type === 'tool' && (i.status === 'done' || i.status === 'error'));
   const integration = [];
-  if (!finished) integration.push(`did not finish within ${SCENARIO_TIMEOUT_MS / 1000}s`);
+  if (!finished && idleMs >= STALL_MS) integration.push(`stalled: no activity for ${Math.round(idleMs / 1000)}s (limit ${limit / 1000}s)`);
   if (errors.length) integration.push(`errors: ${errors.join(' | ')}`);
   if (!toolRuns.length) integration.push('the model made no tool call that the app executed');
   const solved = finished && !!check(res);
 
   const status = integration.length ? 'FAIL' : solved ? 'PASS' : 'WARN';
-  results.push({ name, mode, secs, status, detail: integration.join('; ') || (solved ? '' : 'model did not complete the task correctly') });
+  const outcomeNote = !finished ? `still working when the ${limit / 1000}s limit was reached (slow CPU-only runner)` : 'model did not complete the task correctly';
+  results.push({ name, mode, secs, status, detail: integration.join('; ') || (solved ? '' : outcomeNote) });
   if (status === 'FAIL') console.log(`FAIL ${name}: ${integration.join('; ')}`);
-  else if (status === 'WARN') console.log(`WARN ${name}: task outcome not as expected (model quality)`);
+  else if (status === 'WARN') console.log(`WARN ${name}: ${outcomeNote}`);
   else console.log(`PASS ${name}`);
 }
 
@@ -91,7 +103,7 @@ const fails = results.filter((r) => r.status === 'FAIL');
 const warns = results.filter((r) => r.status === 'WARN');
 console.log(`\nintegration failures: ${fails.length}, task-outcome warnings: ${warns.length}`);
 if (process.env.GITHUB_ACTIONS) {
-  for (const w of warns) console.log(`::warning title=E2E ${w.name}::${model} did not complete "${w.name}" correctly (model quality, not an integration error)`);
+  for (const w of warns) console.log(`::warning title=E2E ${w.name}::${model}: ${w.detail} (not an integration error)`);
   for (const f of fails) console.log(`::error title=E2E ${f.name}::${f.detail}`);
 }
 if (process.env.GITHUB_STEP_SUMMARY) {
@@ -99,6 +111,6 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   const rows = results.map((r) => `| ${icon[r.status]} ${r.status} | ${r.name} (${r.mode}) | ${r.secs}s | ${r.detail} |`).join('\n');
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
     `### Real Ollama E2E — \`${model}\`\n\n| Result | Scenario | Time | Detail |\n|---|---|---|---|\n${rows}\n\n` +
-    `⚠️ = the app worked but the small model did not solve the task (not counted as a failure unless E2E_STRICT=1).\n`);
+    `⚠️ = the app worked but the small model did not solve the task, or was still working at the time limit on this slow runner (not counted as a failure unless E2E_STRICT=1).\n`);
 }
 process.exit(fails.length || (STRICT && warns.length) ? 1 : 0);

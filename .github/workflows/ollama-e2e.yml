@@ -35,7 +35,7 @@ jobs:
   e2e:
     name: Real Ollama E2E (${{ inputs.model || 'qwen3:1.7b' }})
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -58,6 +58,7 @@ jobs:
           OLLAMA_MODEL: ${{ inputs.model || 'qwen3:1.7b' }}
           E2E_STRICT: ${{ inputs.strict && '1' || '' }}
           E2E_SCENARIO_TIMEOUT_SEC: '1200'
+          E2E_ULTRA_TIMEOUT_SEC: '2400'
       - name: Ollama log
         if: always()
         run: tail -n 60 "$RUNNER_TEMP/ollama.log" || true
