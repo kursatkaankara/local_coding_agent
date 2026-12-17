@@ -54,9 +54,7 @@ jobs:
           mkdir -p "$DATA"
           echo '{"marker":"keep-me"}' > "$DATA/installer-test-marker.json"
           ls -la "$DATA"
-          # Why the installer matches the path: the kernel keeps only 16 characters of the name.
-          echo "process name: '$(ps -c -o comm= -p "$OLD_PID")'"
-          echo "pgrep -x: $(pgrep -x 'Local Coding Agent' || echo 'no match')"
+          echo "process: $(ps -o command= -p "$OLD_PID")"
 
       - name: Run the installer as a user would
         run: bash scripts/install-mac.sh --no-ollama
