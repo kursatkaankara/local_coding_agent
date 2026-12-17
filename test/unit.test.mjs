@@ -161,3 +161,37 @@ test('glob: pattern written into "path" is moved to "pattern"', () => {
   assert.deepEqual(core.globTool.normalizeArgs({ pattern: '*.ts', path: 'src' }), { pattern: '*.ts', path: 'src' });
   assert.deepEqual(core.globTool.normalizeArgs({ path: 'src' }), { path: 'src' });
 });
+
+test('release plan: automatic releases on the default branch only', async () => {
+  const { plan } = await import('../scripts/release-plan.mjs');
+  const base = { event: 'push', ref: 'refs/heads/main', defaultBranch: 'main', inputTag: '', tags: ['v1.0.0', 'v0.9.0', 'nightly'], pkgVersion: '1.0.1', changedSince: () => true };
+  let r = plan(base);
+  assert.deepEqual([r.release, r.version, r.prev], [true, '1.0.1', 'v1.0.0'], 'package.json ahead → its version');
+  r = plan({ ...base, pkgVersion: '1.0.0' });
+  assert.deepEqual([r.release, r.version], [true, '1.0.1'], 'package.json not bumped → patch + 1');
+  r = plan({ ...base, tags: ['v1.0.0', 'v1.0.9', 'v1.0.10'], pkgVersion: '1.0.0' });
+  assert.equal(r.version, '1.0.11', 'numeric, not string, ordering');
+  r = plan({ ...base, changedSince: () => false });
+  assert.equal(r.release, false, 'docs/CI-only changes do not release');
+  r = plan({ ...base, ref: 'refs/heads/feature' });
+  assert.equal(r.release, false);
+  r = plan({ ...base, event: 'pull_request', ref: 'refs/pull/1/merge' });
+  assert.equal(r.release, false);
+  r = plan({ ...base, tags: [], pkgVersion: '1.0.0' });
+  assert.deepEqual([r.release, r.version, r.prev], [true, '1.0.0', ''], 'first release');
+  r = plan({ ...base, ref: 'refs/tags/v2.0.0' });
+  assert.deepEqual([r.release, r.version, r.prev], [true, '2.0.0', 'v1.0.0']);
+  r = plan({ ...base, event: 'workflow_dispatch', inputTag: 'v1.5.0' });
+  assert.deepEqual([r.release, r.version], [true, '1.5.0']);
+  r = plan({ ...base, event: 'workflow_dispatch', inputTag: 'latest' });
+  assert.equal(r.release, false);
+});
+
+test('release notes: changelog section and commit filtering', async () => {
+  const { changelogSection, commitList } = await import('../scripts/release-notes.mjs');
+  const md = '# Günlük\n\n## 1.0.1\n\n- bellek\n- ultra\n\n## 1.0.0\n\nilk\n';
+  assert.equal(changelogSection(md, '1.0.1'), '- bellek\n- ultra');
+  assert.equal(changelogSection(md, '1.0.0'), 'ilk');
+  assert.equal(changelogSection(md, '1.0.10'), '');
+  assert.equal(commitList('- Release 1.0.1 (abc)\n- Fix glob (def)\n- Merge branch x (123)\n'), '- Fix glob (def)');
+});

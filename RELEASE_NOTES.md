@@ -2,15 +2,6 @@
 
 Yerel LLM (Ollama / LM Studio MLX) ile çalışan, alt ajanlar çalıştırabilen bir "vibe coding" uygulaması. Kodun ve konuşmaların bilgisayarından çıkmaz.
 
-### v1.0.1'de yenilikler
-
-Küçük yerel modellerle daha dayanıklı çalışma:
-
-- **Sessizce biten turlar giderildi:** Model kullanamayacağı bir aracı çağırmaya çalıştığında (sunucu bu çağrıyı atıyor ve yanıt boş kalıyordu) artık modele kullanabileceği araçların listesi hatırlatılıyor.
-- **Ultra modunda yedek yol:** Planlayıcı plan göndermeden susarsa ya da adım sınırını keşifle tüketirse, istek tek bir kodlayıcı görevi olarak yürütülüyor ve ekranda bir not gösteriliyor.
-- **Boş tur uyarısı:** Hiç çıktı üretmeyen bir turda ne denenebileceğini söyleyen bir not çıkıyor.
-- **Daha toleranslı dosya arama:** `/` ile başlayan ya da mutlak yol içeren arama desenleri kabul ediliyor; yanlış alana yazılan desen düzeltiliyor; olmayan klasörde arama yapılırsa açık bir hata mesajı veriliyor.
-
 ### İndir
 
 | Mac'in | Dosya |

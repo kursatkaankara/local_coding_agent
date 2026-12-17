@@ -30,6 +30,8 @@ export function rpcHandlers(app: CoreApp): Record<string, Handler> {
     bootstrap: () => app.bootstrap(),
     saveSettings: (p) => app.saveSettings(p.settings),
     ping: (p) => app.ping(p?.override),
+    loadedModels: () => app.loadedModels(),
+    unloadModels: (p) => app.unloadModels(p?.models),
     listModels: (p) => app.listModels(p?.override),
     modelInfo: (p) => app.modelInfo(p.model),
     pullModel: (p) => app.pullModel(p.model),

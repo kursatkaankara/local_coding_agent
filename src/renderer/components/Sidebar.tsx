@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { actions, setState, toast, useStore } from '../store';
 import { api, native } from '../api';
-import { Icon, Spinner, fmtAgo } from './ui';
+import { Icon, Spinner, fmtAgo, fmtBytes } from './ui';
 
 export async function pickProject() {
   if (native?.pickFolder) {
@@ -33,6 +33,53 @@ function ConnectionPill() {
       </span>
       <Icon name="settings" size={15} />
     </button>
+  );
+}
+
+interface LoadedModel { name: string; sizeBytes: number; expiresAt?: string }
+
+/** Shows which models the LLM server keeps in RAM right now, with a button to free them. */
+function MemoryLine() {
+  const settings = useStore((s) => s.settings);
+  const running = useStore((s) => s.runningIds.length > 0);
+  const [models, setModels] = useState<LoadedModel[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const refresh = () => api.call('loadedModels').then((r: any) => setModels(r.supported ? r.models : null)).catch(() => setModels(null));
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, running ? 5000 : 15000);
+    return () => clearInterval(t);
+  }, [settings?.baseUrl, settings?.provider, running]);
+  if (!models || models.length === 0) return null;
+  const total = models.reduce((n, m) => n + (m.sizeBytes || 0), 0);
+  const unload = async () => {
+    setBusy(true);
+    try {
+      const r: any = await api.call('unloadModels', { models: models.map((m) => m.name) });
+      toast(r.unloaded.length ? `Bellekten çıkarıldı: ${r.unloaded.join(', ')}` : 'Bellekten çıkarılamadı', r.unloaded.length ? 'info' : 'error');
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const until = (m: LoadedModel) => {
+    if (!m.expiresAt) return '';
+    const ms = new Date(m.expiresAt).getTime() - Date.now();
+    if (!(ms > 0) || ms > 365 * 86_400_000) return '';
+    return ms < 60_000 ? ' · boşalma: <1 dk' : ` · boşalma: ${Math.round(ms / 60_000)} dk`;
+  };
+  return (
+    <div className="mem-line" title={models.map((m) => `${m.name}: ${fmtBytes(m.sizeBytes)}${until(m)}`).join('\n')}>
+      <Icon name="cpu" size={13} />
+      <span className="mem-text">
+        <span>Bellekte: <b>{models.map((m) => m.name).join(', ')}</b></span>
+        <span className="muted small">{fmtBytes(total)}{models.length === 1 ? until(models[0]) : ''}</span>
+      </span>
+      <button className="icon-btn" disabled={busy || running} onClick={unload}
+        title={running ? 'Ajan çalışırken bellekten çıkarılamaz' : 'Modeli şimdi bellekten çıkar (RAM\'i boşalt)'}>
+        {busy ? <Spinner /> : <Icon name="eject" size={14} />}
+      </button>
+    </div>
   );
 }
 
@@ -94,6 +141,7 @@ export function Sidebar() {
         {workspace && list.length === 0 && <div className="muted small pad">Henüz sohbet yok.</div>}
       </div>
       <div className="sidebar-bottom">
+        <MemoryLine />
         <ConnectionPill />
       </div>
     </aside>

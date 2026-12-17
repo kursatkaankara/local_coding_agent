@@ -27,7 +27,16 @@ async function main() {
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
     try { spawn(opener, [srv.url], { stdio: 'ignore', detached: true }).unref(); } catch { /* ignore */ }
   }
-  const shutdown = async () => { app.shutdown(); await srv.close(); process.exit(0); };
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    app.shutdown();
+    const freed = await app.releaseModels(4000);
+    if (freed.length) console.log(`Bellekten çıkarıldı: ${freed.join(', ')}`);
+    await srv.close();
+    process.exit(0);
+  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

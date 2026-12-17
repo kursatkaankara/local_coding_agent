@@ -32,6 +32,8 @@ export class CoreApp implements SessionHost {
   private capsCache = new Map<string, ModelCaps>();
   private noNativeTools = new Set<string>();
   private pulls = new Map<string, AbortController>();
+  /** Models this app has sent requests to (so they can be unloaded on quit). */
+  private usedModels = new Map<string, { provider: LLMProvider; model: string }>();
 
   constructor(public dataDir: string, public version = '0.0.0') {}
 
@@ -41,7 +43,12 @@ export class CoreApp implements SessionHost {
 
   init() {
     fs.mkdirSync(this.sessionsDir(), { recursive: true });
-    try { this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(this.file('settings.json'), 'utf8')) }; } catch { /* defaults */ }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.file('settings.json'), 'utf8'));
+      // v1.0.0 stored the old default (30m) for every user; move them to the new, lighter default.
+      if (raw.unloadOnQuit === undefined && raw.keepAlive === '30m') raw.keepAlive = DEFAULT_SETTINGS.keepAlive;
+      this.settings = { ...DEFAULT_SETTINGS, ...raw };
+    } catch { /* defaults */ }
     try { this.state = { ...this.state, ...JSON.parse(fs.readFileSync(this.file('state.json'), 'utf8')) }; } catch { /* empty */ }
     try { this.index = JSON.parse(fs.readFileSync(path.join(this.sessionsDir(), 'index.json'), 'utf8')); } catch { this.index = []; }
     this.applySettings();
@@ -54,8 +61,19 @@ export class CoreApp implements SessionHost {
   }
 
   private applySettings() {
-    this.provider = createProvider(this.settings);
+    this.provider = this.tracked(createProvider(this.settings));
     this.semaphore.limit = Math.max(1, Math.min(8, this.settings.maxParallelAgents || 1));
+  }
+
+  /** Wraps a provider so that every model it is asked to run is remembered for unloading. */
+  private tracked(p: LLMProvider): LLMProvider {
+    const chat = p.chat.bind(p);
+    const key = `${p.kind}|${this.settings.baseUrl}`;
+    p.chat = (req, handlers) => {
+      if (req.model) this.usedModels.set(`${key}|${req.model}`, { provider: p, model: req.model });
+      return chat(req, handlers);
+    };
+    return p;
   }
 
   saveSession(data: SessionData) {
@@ -344,6 +362,54 @@ export class CoreApp implements SessionHost {
   async killProcess(id: string, pid: string) {
     const rt = await this.runtime(id);
     return rt.processes.kill(pid);
+  }
+
+  isBusy() {
+    return [...this.runtimes.values()].some((r) => r.running);
+  }
+
+  /** Models loaded in the LLM server's memory right now (Ollama only). */
+  async loadedModels() {
+    if (!this.provider.loadedModels) return { supported: false, models: [] };
+    try {
+      return { supported: true, models: await this.provider.loadedModels() };
+    } catch {
+      return { supported: true, models: [] };
+    }
+  }
+
+  /** Removes models from memory now: the given names, or everything currently loaded. */
+  async unloadModels(names?: string[]) {
+    if (!this.provider.unload) return { unloaded: [] as string[] };
+    const targets = names?.length ? names : (await this.provider.loadedModels?.().catch(() => []) ?? []).map((m) => m.name);
+    const unloaded: string[] = [];
+    for (const m of targets) {
+      try { await this.provider.unload(m); unloaded.push(m); } catch { /* ignore */ }
+    }
+    return { unloaded };
+  }
+
+  /**
+   * On quit: unload the models this app used (only those still loaded), within timeoutMs.
+   * Models loaded by other programs are left alone.
+   */
+  async releaseModels(timeoutMs = 4000): Promise<string[]> {
+    if (!this.settings.unloadOnQuit || !this.usedModels.size) return [];
+    const work = (async () => {
+      const done: string[] = [];
+      for (const { provider, model } of this.usedModels.values()) {
+        if (!provider.unload) continue;
+        let loaded = true;
+        if (provider.loadedModels) {
+          try { loaded = (await provider.loadedModels()).some((m) => m.name === model); } catch { /* try anyway */ }
+        }
+        if (!loaded) continue;
+        try { await provider.unload(model); done.push(model); } catch { /* ignore */ }
+      }
+      this.usedModels.clear();
+      return done;
+    })();
+    return Promise.race([work, new Promise<string[]>((r) => setTimeout(() => r([]), timeoutMs))]);
   }
 
   shutdown() {

@@ -37,7 +37,10 @@ export interface Settings {
   defaultMode: AgentMode;
   sandboxCommands: boolean;
   commandTimeoutSec: number;
+  /** Ollama keep_alive: how long a model stays in memory after the last request. */
   keepAlive: string;
+  /** Unload the models this app used from the LLM server when the app quits. */
+  unloadOnQuit: boolean;
   maxFixRounds: number;
   toolMode: 'auto' | 'native' | 'prompt';
   setupDone: boolean;
@@ -58,7 +61,8 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultMode: 'agent',
   sandboxCommands: false,
   commandTimeoutSec: 180,
-  keepAlive: '30m',
+  keepAlive: '10m',
+  unloadOnQuit: true,
   maxFixRounds: 2,
   toolMode: 'auto',
   setupDone: false,

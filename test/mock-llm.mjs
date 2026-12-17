@@ -10,6 +10,9 @@ let n = 0;
 export function startMock(brain, opts = {}) {
   const caps = opts.capabilities ?? ['completion', 'tools'];
   const log = [];
+  // Simulated Ollama memory: models load on /api/chat and are evicted by /api/generate keep_alive 0.
+  const loaded = new Map();
+  const unloads = [];
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
@@ -27,8 +30,17 @@ export function startMock(brain, opts = {}) {
       }
       return res.end();
     }
+    if (url === '/api/ps') {
+      return send(res, { models: [...loaded.entries()].map(([name, keepAlive]) => ({ name, model: name, size: 2e9, size_vram: 1.5e9, expires_at: new Date(Date.now() + 600_000).toISOString(), keep_alive: keepAlive })) });
+    }
+    if (url === '/api/generate' && json.keep_alive === 0 && !json.prompt) {
+      unloads.push(json.model);
+      loaded.delete(json.model);
+      return send(res, { model: json.model, response: '', done: true, done_reason: 'unload' });
+    }
     if (url === '/api/chat' || url === '/v1/chat/completions') {
       const isOllama = url === '/api/chat';
+      if (isOllama && json.model) loaded.set(json.model, json.keep_alive);
       const msgs = json.messages ?? [];
       const system = msgs.find((m) => m.role === 'system')?.content ?? '';
       const rest = msgs.filter((m) => m.role !== 'system');
@@ -78,7 +90,7 @@ export function startMock(brain, opts = {}) {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const port = server.address().port;
-      resolve({ port, url: `http://127.0.0.1:${port}`, log, close: () => new Promise((r) => server.close(r)) });
+      resolve({ port, url: `http://127.0.0.1:${port}`, log, loaded, unloads, close: () => new Promise((r) => server.close(r)) });
     });
   });
 }

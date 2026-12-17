@@ -68,6 +68,15 @@ export function ModelCatalog({ installed, onPulled, onUse }: { installed: string
 
 const CTX_OPTIONS = [8192, 16384, 32768, 49152, 65536, 131072];
 
+const KEEP_ALIVE_OPTIONS: [string, string][] = [
+  ['0', 'Hemen (her yanıttan sonra — en az RAM, en yavaş)'],
+  ['5m', '5 dakika sonra'],
+  ['10m', '10 dakika sonra (önerilen)'],
+  ['30m', '30 dakika sonra'],
+  ['1h', '1 saat sonra'],
+  ['-1', 'Hiç (uygulama kapanana kadar bellekte kalsın)'],
+];
+
 export function SettingsModal() {
   const settings = useStore((s) => s.settings);
   const boot = useStore((s) => s.boot);
@@ -243,9 +252,23 @@ export function SettingsModal() {
               </select>
             </label>
           </div>
-          <label>Model bellekte kalma süresi (Ollama keep_alive)
-            <input className="input" value={draft.keepAlive} onChange={(e) => set('keepAlive', e.target.value)} />
-          </label>
+          {draft.provider === 'ollama' ? (
+            <>
+              <label>Model boşta kalınca bellekten çıkarılsın
+                <select className="select" value={draft.keepAlive} onChange={(e) => set('keepAlive', e.target.value)}>
+                  {!KEEP_ALIVE_OPTIONS.some(([v]) => v === draft.keepAlive) && <option value={draft.keepAlive}>{draft.keepAlive}</option>}
+                  {KEEP_ALIVE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+                <span className="small muted">Model ilk istekte belleğe yüklenir; son yanıttan bu kadar süre sonra Ollama onu RAM'den çıkarır. Kısa süre RAM'i erken boşaltır ama bir sonraki istekte yeniden yükleme (birkaç saniye) gerekir.</span>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={draft.unloadOnQuit} onChange={(e) => set('unloadOnQuit', e.target.checked)} />
+                <span><b>Uygulama kapanınca modeli bellekten çıkar</b><br /><span className="small muted">Bu uygulamanın kullandığı modeller çıkışta hemen RAM'den silinir; başka programların yüklediği modellere dokunulmaz.</span></span>
+              </label>
+            </>
+          ) : (
+            <div className="hint small">Bellek yönetimini LM Studio / llama.cpp kendisi yapar: LM Studio'da modelin "Auto-unload / TTL" ayarını kullan ya da modeli oradan çıkar.</div>
+          )}
         </div>
       )}
 

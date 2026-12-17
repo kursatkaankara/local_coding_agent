@@ -1,8 +1,15 @@
 import type { ChatMessage, ToolCall } from '../types';
 import {
-  ChatRequest, ChatResult, LLMError, LLMProvider, ModelDetails, ModelInfo, PullProgress,
+  ChatRequest, ChatResult, LLMError, LLMProvider, LoadedModel, ModelDetails, ModelInfo, PullProgress,
   StreamHandlers, newToolCallId, readLines,
 } from './provider';
+
+/** Ollama accepts durations ("10m") or seconds as a number; "-1" keeps the model loaded indefinitely. */
+export function keepAliveValue(v: string | undefined): string | number {
+  const s = String(v ?? '').trim();
+  if (!s) return '10m';
+  return /^-?\d+$/.test(s) ? Number(s) : s;
+}
 
 function trimSlash(u: string) {
   return u.replace(/\/+$/, '').replace(/\/v1$/, '');
@@ -11,7 +18,7 @@ function trimSlash(u: string) {
 export class OllamaProvider implements LLMProvider {
   readonly kind = 'ollama';
   private base: string;
-  constructor(baseUrl: string, private keepAlive: string = '30m') {
+  constructor(baseUrl: string, private keepAlive: string = '10m') {
     this.base = trimSlash(baseUrl || 'http://127.0.0.1:11434');
   }
 
@@ -33,7 +40,7 @@ export class OllamaProvider implements LLMProvider {
       model: req.model,
       messages: this.toOllamaMessages(req.messages),
       stream: true,
-      keep_alive: this.keepAlive || '30m',
+      keep_alive: keepAliveValue(this.keepAlive),
       options: {
         temperature: req.temperature ?? 0.3,
         ...(req.numCtx ? { num_ctx: req.numCtx } : {}),
@@ -171,6 +178,41 @@ export class OllamaProvider implements LLMProvider {
       try { c = JSON.parse(line); } catch { continue; }
       if (c.error) throw new LLMError(c.error);
       onProgress({ status: c.status ?? '', completed: c.completed, total: c.total });
+    }
+  }
+
+  async loadedModels(): Promise<LoadedModel[]> {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const res = await fetch(`${this.base}/api/ps`, { signal: ctrl.signal });
+      if (!res.ok) return [];
+      const data: any = await res.json();
+      return (data.models ?? []).map((m: any) => ({
+        name: m.name ?? m.model,
+        sizeBytes: m.size_vram || m.size || 0,
+        expiresAt: m.expires_at,
+      }));
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async unload(model: string) {
+    // An empty generate request with keep_alive 0 makes Ollama evict the model without loading it.
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`${this.base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, keep_alive: 0 }),
+        signal: ctrl.signal,
+      });
+      await res.text().catch(() => '');
+      if (!res.ok) throw new LLMError(`Model bellekten çıkarılamadı (${res.status})`, res.status);
+    } finally {
+      clearTimeout(t);
     }
   }
 

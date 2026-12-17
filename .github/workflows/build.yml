@@ -1,16 +1,17 @@
 name: Build macOS app
 
+# Every push is tested and packaged. On the default branch a GitHub Release is published
+# automatically when app files changed since the latest release (see scripts/release-plan.mjs):
+# the version is package.json's if it is newer, otherwise the latest release's patch + 1.
 on:
   push:
     branches: ['**']
     tags: ['v*']
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Yayınlanacak sürüm etiketi (ör. v1.0.0). Boş bırakılırsa sadece derler.'
+        description: 'İsteğe bağlı: bu etiketle yayınla (ör. v1.2.0). Boş bırakılırsa otomatik karar verilir.'
         required: false
         default: ''
 
@@ -19,7 +20,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run on the default branch: it may be publishing a release. Newer pushes wait.
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   test:
@@ -46,11 +48,22 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags and history, to compare with the latest release
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: Decide whether to release
+        id: rel
+        run: node scripts/release-plan.mjs
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_TAG: ${{ inputs.release_tag }}
       - run: npm ci
+      - name: Set app version
+        if: steps.rel.outputs.release == 'true'
+        run: npm version "${{ steps.rel.outputs.version }}" --no-git-tag-version --allow-same-version
       - run: npm run build
       - name: Build app bundles
         run: npx electron-builder --mac --publish never
@@ -64,6 +77,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           LCA_SMOKE_TEST=1 "$APP/Contents/MacOS/Local Coding Agent" 2>&1 | tee smoke.log || true
           grep -q SMOKE_OK smoke.log
+      - name: Check that quitting frees the model memory
+        run: node scripts/quit-check.mjs "release/mac-arm64/Local Coding Agent.app/Contents/MacOS/Local Coding Agent"
       - name: Prepare release files
         run: |
           cp scripts/install-mac.sh release/install-mac.sh
@@ -77,14 +92,17 @@ jobs:
             release/install-mac.sh
             release/SHA256SUMS.txt
           retention-days: 14
+      - name: Write release notes
+        if: steps.rel.outputs.release == 'true'
+        run: node scripts/release-notes.mjs "${{ steps.rel.outputs.version }}" "${{ steps.rel.outputs.prev }}" > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        if: steps.rel.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          tag_name: ${{ steps.rel.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Local Coding Agent ${{ inputs.release_tag || github.ref_name }}
-          body_path: RELEASE_NOTES.md
+          name: Local Coding Agent ${{ steps.rel.outputs.tag }}
+          body_path: ${{ runner.temp }}/notes.md
           make_latest: true
           files: |
             release/*.dmg

@@ -376,6 +376,56 @@ test('agent mode: a turn with no output at all shows a notice', async () => {
   await mock.close();
 });
 
+test('memory: keep_alive is sent, loaded models are listed, used models are released on quit', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app, workspace } = await makeApp(mock.url, { keepAlive: '-1' });
+  const s = await app.createSession(workspace);
+  await runTurn(app, s.id, 'dosya oluştur', 'agent', 'yolo');
+  assert.equal(mock.log.at(-1).raw.keep_alive, -1, 'numeric keep_alive is sent as a number');
+
+  mock.loaded.set('other-app-model', '5m'); // loaded by some other program
+  const ps = await app.loadedModels();
+  assert.equal(ps.supported, true);
+  assert.deepEqual(ps.models.map((m) => m.name).sort(), ['mock', 'other-app-model']);
+  assert.equal(ps.models[0].sizeBytes, 1.5e9);
+
+  app.shutdown();
+  const freed = await app.releaseModels(3000);
+  assert.deepEqual(freed, ['mock']);
+  assert.deepEqual(mock.unloads, ['mock'], 'only the model this app used is unloaded');
+  assert.ok(mock.loaded.has('other-app-model'));
+
+  // Manual "free RAM now" from the sidebar unloads everything that is loaded.
+  const r = await app.unloadModels();
+  assert.deepEqual(r.unloaded, ['other-app-model']);
+  assert.equal(mock.loaded.size, 0);
+  await mock.close();
+});
+
+test('memory: unloadOnQuit off keeps models; old 30m default migrates to 10m', async () => {
+  const mock = await startMock(simpleBrain);
+  const { app, workspace, dataDir } = await makeApp(mock.url, { unloadOnQuit: false });
+  const s = await app.createSession(workspace);
+  await runTurn(app, s.id, 'dosya oluştur', 'agent', 'yolo');
+  assert.equal(mock.log.at(-1).raw.keep_alive, '10m');
+  app.shutdown();
+  assert.deepEqual(await app.releaseModels(3000), []);
+  assert.deepEqual(mock.unloads, []);
+
+  const { core } = await import('./helpers.mjs');
+  const fsm = await import('node:fs');
+  fsm.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ model: 'mock', keepAlive: '30m', setupDone: true }));
+  const app2 = new core.CoreApp(dataDir, 'test');
+  app2.init();
+  assert.equal(app2.settings.keepAlive, '10m');
+  assert.equal(app2.settings.unloadOnQuit, true);
+  fsm.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ model: 'mock', keepAlive: '30m', unloadOnQuit: true }));
+  const app3 = new core.CoreApp(dataDir, 'test');
+  app3.init();
+  assert.equal(app3.settings.keepAlive, '30m', 'an explicit choice made in 1.0.1+ is kept');
+  await mock.close();
+});
+
 test('context compaction summarizes old messages', async () => {
   let summarized = false;
   const brain = (req) => {

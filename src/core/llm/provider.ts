@@ -46,6 +46,14 @@ export interface ModelDetails {
   contextLength?: number;
 }
 
+export interface LoadedModel {
+  name: string;
+  /** Memory used by the loaded model (bytes) */
+  sizeBytes: number;
+  /** When the server will unload it if it stays idle (ISO time) */
+  expiresAt?: string;
+}
+
 export interface PullProgress {
   status: string;
   completed?: number;
@@ -60,6 +68,10 @@ export interface LLMProvider {
   ping(): Promise<{ ok: boolean; version?: string; error?: string }>;
   pull?(model: string, onProgress: (p: PullProgress) => void, signal?: AbortSignal): Promise<void>;
   deleteModel?(model: string): Promise<void>;
+  /** Models currently loaded in memory (Ollama /api/ps). */
+  loadedModels?(): Promise<LoadedModel[]>;
+  /** Remove a model from memory right away. */
+  unload?(model: string): Promise<void>;
 }
 
 export class LLMError extends Error {

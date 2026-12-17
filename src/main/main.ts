@@ -9,6 +9,27 @@ declare const __APP_VERSION__: string;
 let core: CoreApp | null = null;
 let server: ServerHandle | null = null;
 let mainWindow: BrowserWindow | null = null;
+/** The user agreed to stop running work (or nothing was running) for this quit. */
+let quitConfirmed = false;
+/** Models have been released and the core shut down: the next quit goes straight through. */
+let readyToQuit = false;
+let releasing = false;
+
+/** Asks before quitting while an agent is working. Returns false if the user cancels. */
+function confirmQuitIfBusy(): boolean {
+  if (quitConfirmed || !core?.isBusy()) return true;
+  const opts: Electron.MessageBoxSyncOptions = {
+    type: 'warning',
+    buttons: ['Çık', 'Vazgeç'],
+    defaultId: 1,
+    cancelId: 1,
+    message: 'Bir ajan hâlâ çalışıyor.',
+    detail: 'Çıkarsan çalışan görev durdurulur. Yapılan dosya değişiklikleri kalır.',
+  };
+  const choice = mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBoxSync(mainWindow, opts) : dialog.showMessageBoxSync(opts);
+  quitConfirmed = choice === 0;
+  return quitConfirmed;
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
@@ -69,6 +90,10 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  // Single-window app: closing the window quits (and frees the model memory), so ask first if busy.
+  mainWindow.on('close', (e) => {
+    if (!readyToQuit && !confirmQuitIfBusy()) e.preventDefault();
+  });
   mainWindow.loadURL(server.url);
   const origin = `http://127.0.0.1:${server.port}`;
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -124,6 +149,14 @@ app.whenReady().then(async () => {
       console.log('SMOKE_RESULT', ok);
       const r = JSON.parse(ok);
       clearTimeout(timeout);
+      if (process.env.LCA_SMOKE_TEST === 'quit' && process.env.LCA_SMOKE_LLM && core) {
+        // Quit-path check: use a model, then quit normally; the test's LLM server records the unload.
+        await core.saveSettings({ baseUrl: process.env.LCA_SMOKE_LLM, model: 'mock' });
+        await core.provider.chat({ model: 'mock', messages: [{ role: 'user', content: 'hi' }] });
+        console.log('SMOKE_QUITTING');
+        app.quit();
+        return;
+      }
       console.log(r.app && r.sidebar && r.composer && r.conn ? 'SMOKE_OK' : 'SMOKE_FAIL');
       app.exit(r.app && r.sidebar && r.composer && r.conn ? 0 : 1);
     });
@@ -132,10 +165,23 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  app.quit();
 });
 
-app.on('before-quit', () => {
-  core?.shutdown();
-  server?.close();
+app.on('before-quit', (e) => {
+  if (readyToQuit || !core) return;
+  e.preventDefault();
+  if (releasing) return;
+  if (!confirmQuitIfBusy()) return;
+  releasing = true;
+  // Stop the agents, then ask the LLM server to drop the models this app loaded, so no RAM stays
+  // occupied after quitting. Bounded, so a missing server never blocks the quit.
+  core.shutdown();
+  core.releaseModels(4000)
+    .catch(() => [])
+    .finally(() => {
+      server?.close();
+      readyToQuit = true;
+      app.quit();
+    });
 });

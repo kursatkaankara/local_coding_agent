@@ -81,6 +81,18 @@ Diğer seçenekler: `devstral:24b`, `qwen3:14b`, `qwen2.5-coder:7b`. Ayarlar →
 
 Her modda geçerli: `rm -rf`, `sudo`, `git push --force`, `curl … | sh` gibi tehlikeli komutlar ve proje dışına yazma **her zaman** onay ister. Ayarlar → Güvenlik → **Komutları macOS sandbox içinde çalıştır** açılabilir: komutlar yalnızca proje klasörüne (ve paket önbelleklerine) yazabilir.
 
+## Bellek (RAM) kullanımı
+
+Model yalnızca kullanılırken RAM'de durur:
+
+- Model **ilk istekte** belleğe yüklenir; uygulamayı açmak tek başına modeli yüklemez.
+- Son yanıttan **10 dakika** sonra Ollama modeli RAM'den çıkarır. Süreyi **Ayarlar → Ajan → Model boşta kalınca bellekten çıkarılsın** ile değiştirebilirsin: hemen, 5 dk, 10 dk, 30 dk, 1 saat ya da uygulama kapanana kadar. Kısa süre RAM'i erken boşaltır ama bir sonraki istekte model birkaç saniyede yeniden yüklenir.
+- **Uygulamayı kapatınca** (⌘Q ya da pencereyi kapatmak) bu uygulamanın kullandığı modeller bellekten hemen silinir; başka programların yüklediği modellere dokunulmaz. Bir ajan çalışıyorsa önce onay sorulur. Bu davranış aynı ayar sayfasından kapatılabilir.
+- Uygulama beklenmedik şekilde kapanırsa (çökme, zorla kapatma) model, seçtiğin boşta kalma süresi dolunca yine kendiliğinden boşalır.
+- Kenar çubuğunun altındaki **Bellekte:** satırı hangi modelin RAM'de olduğunu, ne kadar yer kapladığını ve ne zaman boşalacağını gösterir; yanındaki düğmeyle hemen boşaltabilirsin.
+
+LM Studio kullanıyorsan bellek yönetimini LM Studio yapar (modelin "Auto-unload / TTL" ayarı).
+
 ## Performans ipuçları
 
 Ollama'yı ortam değişkenleriyle hızlandırabilirsin (Ollama uygulamasını kapatıp terminalden başlat veya `launchctl setenv` kullan):
@@ -157,12 +169,14 @@ npm run dist:mac
 - `node scripts/ui-smoke.mjs <klasör>` — Playwright ile arayüz testi ve ekran görüntüleri.
 - `npm run dist:mac` — `release/` altına `.dmg` ve `.zip` (arm64 + x64) üretir (macOS gerekir).
 
-Sürüm yayınlamak (`package.json` sürümünü artırdıktan sonra) üç yoldan biriyle:
-- **Actions → Build macOS app → Run workflow**, `release_tag` alanına ör. `v1.0.1` yaz.
-- **Releases → Draft a new release**, yeni `vX.Y.Z` etiketi oluşturup yayınla.
-- `git tag vX.Y.Z && git push origin vX.Y.Z`.
+### Sürümler otomatik yayınlanır
 
-Her durumda GitHub Actions macOS üzerinde test eder, `.dmg`/`.zip` paketlerini üretir, paketlenmiş uygulamayı açıp dener ve dosyaları Releases'e yükler.
+Varsayılan dala uygulamayı etkileyen bir değişiklik (`src/`, `package.json`, paketleme ayarları…) gönderildiğinde GitHub Actions macOS üzerinde test eder, `.dmg`/`.zip` paketlerini üretir, paketlenmiş uygulamayı açıp dener, çıkışta modelin bellekten atıldığını doğrular ve **Releases'e yeni bir sürüm yayınlar**. Elle bir şey yapmak gerekmez.
+
+- Sürüm numarası: `package.json`'daki sürüm son yayından yeniyse o kullanılır, değilse son sürümün yama numarası bir artırılır (1.0.1 → 1.0.2).
+- Yalnızca belge veya CI değişikliği yeni sürüm oluşturmaz; testler ya da paketleme başarısız olursa yayın yapılmaz.
+- Sürüm açıklaması `CHANGELOG.md`'deki ilgili bölümden, önceki sürümden bu yana yapılan commit'lerden ve `RELEASE_NOTES.md`'deki kurulum talimatlarından oluşur.
+- Belirli bir sürüm numarasıyla yayınlamak için: **Actions → Build macOS app → Run workflow**, `release_tag` alanına ör. `v1.2.0` yaz.
 
 ## Lisans
 
