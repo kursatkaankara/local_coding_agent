@@ -304,6 +304,54 @@ test('ultra mode: planner that stops without a plan is reminded once', async () 
   await mock.close();
 });
 
+test('ultra mode: silent planner falls back to a single coder task', async () => {
+  const seen = [];
+  const brain = async (req) => {
+    const r = role(req);
+    const tr = toolResults(req);
+    if (r === 'planner') {
+      seen.push(lastMsg(req).content);
+      // Simulates a small model whose (invalid) tool calls are dropped by the server: no text, no calls.
+      if (!tr.some((t) => /Execution finished/.test(t.content))) return { content: '' };
+      return { content: 'Tek görevle tamamlandı.' };
+    }
+    if (r === 'coder') {
+      assert.match(req.messages[0].content, /greet\.js yaz/);
+      if (!tr.length) return { tool_calls: [call('write_file', { path: 'greet.js', content: 'module.exports = 1;\n' })] };
+      return { content: 'yazıldı' };
+    }
+    if (r === 'reviewer') return { tool_calls: [call('submit_review', { approved: true, summary: 'ok' })] };
+    return { content: '?' };
+  };
+  const mock = await startMock(brain);
+  const { app, workspace, dataDir } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'greet.js yaz', 'ultra', 'yolo');
+  assert.ok(seen.some((c) => /The only tools you can call are: .*submit_plan/.test(c)), 'empty reply gets a tool-list nudge');
+  assert.ok(itemsOfType(res, 'notice').some((n) => /plan üretemedi/.test(n.text)));
+  assert.equal(itemsOfType(res, 'plan').length, 1);
+  assert.ok(fs.existsSync(path.join(workspace, 'greet.js')));
+  assert.equal(itemsOfType(res, 'assistant').at(-1).text, 'Tek görevle tamamlandı.');
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions', `${s.id}.json`), 'utf8'));
+  const msgs = saved.rootMessages;
+  assert.ok(!msgs.some((m) => m.role === 'assistant' && !m.content && !m.tool_calls?.length), 'empty replies are dropped from history');
+  assert.ok(!msgs.some((m) => m.role === 'user' && /submit_plan now|Your last reply was empty/.test(m.content)), 'nudges are dropped from history');
+  app.shutdown();
+  await mock.close();
+});
+
+test('agent mode: a turn with no output at all shows a notice', async () => {
+  let calls = 0;
+  const mock = await startMock(async () => { calls++; return { content: '' }; });
+  const { app, workspace } = await makeApp(mock.url);
+  const s = await app.createSession(workspace);
+  const res = await runTurn(app, s.id, 'merhaba', 'agent', 'yolo');
+  assert.equal(calls, 2); // first reply + one nudge
+  assert.ok(itemsOfType(res, 'notice').some((n) => /boş yanıt/.test(n.text)));
+  app.shutdown();
+  await mock.close();
+});
+
 test('context compaction summarizes old messages', async () => {
   let summarized = false;
   const brain = (req) => {

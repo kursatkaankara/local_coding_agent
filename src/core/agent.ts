@@ -1,7 +1,7 @@
 import type {
   AgentRole, ApprovalDecision, ChatMessage, PermissionMode, Settings, Todo, ToolCall, UIItem,
 } from './types';
-import type { LLMProvider, ToolSchema, ChatResult } from './llm/provider';
+import { newToolCallId, type LLMProvider, type ToolSchema, type ChatResult } from './llm/provider';
 import { extractToolCallsFromText, promptToolInstructions, toPromptModeMessages } from './llm/toolparse';
 import { type ToolDef, type ToolContext, type ApprovalAsk, checkPermission, alwaysKey } from './tools';
 import type { ProcessManager } from './tools/shell';
@@ -51,6 +51,8 @@ export interface RunOutcome {
   terminal?: { name: string; args: Record<string, any> };
   steps: number;
   reason: 'done' | 'max_steps' | 'terminal';
+  /** The model's last reply had neither text nor tool calls. */
+  finalEmpty?: boolean;
 }
 
 export class AbortError extends Error {
@@ -177,10 +179,18 @@ export class AgentRunner {
           messages.push({ role: 'user', content: `You must now call the ${this.o.terminalTools[0]} tool to submit your result.` });
           continue;
         }
-        if (!text && this.nudges < 1 && step > 0) {
+        if (!text && this.nudges < 1) {
           this.nudges++;
           messages.pop();
-          messages.push({ role: 'user', content: 'Continue: call the next tool, or give your final answer if the task is complete.' });
+          // Tokens were generated but nothing usable came back: typically a call to a tool this agent
+          // does not have, which the server drops. Tell the model what it can actually call.
+          const dropped = result.completionTokens > 0 && !result.thinking.trim();
+          messages.push({
+            role: 'user',
+            content: dropped
+              ? `Your last reply was empty — if you tried to call a tool, it is not available to you. The only tools you can call are: ${this.o.tools.map((t) => t.name).join(', ')}. Continue: call one of them, or give your final answer.`
+              : 'Continue: call the next tool, or give your final answer if the task is complete.',
+          });
           continue;
         }
         if (this.o.beforeFinish && !this.finishChecked) {
@@ -192,7 +202,7 @@ export class AgentRunner {
             continue;
           }
         }
-        return { text: lastText, steps: step + 1, reason: 'done' };
+        return { text: lastText, steps: step + 1, reason: 'done', finalEmpty: !text };
       }
 
       // Execute tool calls
@@ -220,6 +230,15 @@ export class AgentRunner {
       }
     }
     return { text: lastText, steps: this.o.maxSteps, reason: 'max_steps' };
+  }
+
+  /** Runs a tool call on the agent's behalf (shown in the UI and recorded in the history like a model call). */
+  async injectCall(name: string, args: Record<string, any>): Promise<string> {
+    const c: ToolCall = { id: newToolCallId(), name, arguments: args };
+    this.o.messages.push({ role: 'assistant', content: '', tool_calls: [c] });
+    const output = await this.executeCall(c);
+    this.o.messages.push({ role: 'tool', content: output, tool_call_id: c.id, name });
+    return output;
   }
 
   private async callModel(

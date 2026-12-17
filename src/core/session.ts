@@ -231,12 +231,33 @@ export class SessionRuntime implements TeamRuntime {
         signal: this.abort.signal,
         permissionMode,
         // Small models in Ultra mode sometimes "promise" to write files and stop without a plan.
-        beforeFinish: role !== 'planner' ? undefined : () => {
-          const planned = this.data.rootMessages.slice(turnStart).some((m) => m.tool_calls?.some((c) => c.name === 'submit_plan'));
-          return planned ? null : ULTRA_PLAN_REMINDER;
-        },
+        beforeFinish: role !== 'planner' ? undefined : () => (planned() ? null : ULTRA_PLAN_REMINDER),
       });
-      const out = await runner.run();
+      const turnMsgs = () => this.data.rootMessages.slice(turnStart);
+      const planned = () => turnMsgs().some((m) => m.tool_calls?.some((c) => c.name === 'submit_plan'));
+      let out = await runner.run();
+      if (role === 'planner' && out.reason === 'done' && out.finalEmpty && !planned()) {
+        // The planner went silent without a plan (e.g. it kept calling tools it does not have).
+        // Drop the empty replies and nudges, then run the request as a single coder task.
+        const msgs = this.data.rootMessages;
+        while (msgs.length > turnStart + 1) {
+          const m = msgs[msgs.length - 1];
+          const emptyReply = m.role === 'assistant' && !m.content?.trim() && !m.tool_calls?.length;
+          const nudge = m.role === 'user' && (m.content === ULTRA_PLAN_REMINDER || m.content.startsWith('Continue:') || m.content.startsWith('Your last reply was empty'));
+          if (!emptyReply && !nudge) break;
+          msgs.pop();
+        }
+        this.addItem(null, { type: 'notice', id: uid(), text: 'Model bir plan üretemedi; istek tek bir kodlayıcı görevi olarak yürütülüyor.', ts: Date.now() });
+        await runner.injectCall('submit_plan', {
+          summary: 'İstek tek bir görev olarak yürütülüyor.',
+          tasks: [{ id: 't1', title: display.replace(/\s+/g, ' ').slice(0, 60), agent: 'coder', instructions: `Implement this request completely:\n\n${content}` }],
+        });
+        out = await runner.run();
+      }
+      const turnHasOutput = turnMsgs().some((m) => m.role === 'tool' || (m.role === 'assistant' && m.content?.trim()));
+      if (out.reason === 'done' && !turnHasOutput) {
+        this.addItem(null, { type: 'notice', id: uid(), text: 'Model boş yanıt döndü. Tekrar dene; sürerse Ayarlar\'dan daha büyük bir model seç veya Ajan → Araç çağırma ayarını değiştir.', ts: Date.now() });
+      }
       if (out.reason === 'max_steps') {
         this.addItem(null, { type: 'notice', id: uid(), text: 'Adım sınırına ulaşıldı. Devam etmesi için "devam et" yazabilirsin.', ts: Date.now() });
       }
