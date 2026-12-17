@@ -1,7 +1,7 @@
 {
   "name": "local-coding-agent",
   "productName": "Local Coding Agent",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Mac için yerel LLM ile çalışan, alt ajanlı (multi-agent) kodlama asistanı",
   "main": "dist/main.cjs",
   "private": true,
