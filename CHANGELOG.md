@@ -4,6 +4,15 @@ Her sürümün kısa, kullanıcıya dönük açıklaması. Varsayılan dala uygu
 gönderildiğinde CI otomatik olarak yeni bir sürüm yayınlar; sürümün açıklaması buradaki ilgili
 bölümden ve o sürümdeki commit'lerden oluşturulur.
 
+## 1.0.2
+
+**Kurulum betiği ile güncelleme**
+- Tek satırlık kurulum komutu artık açık olan uygulamayı doğru algılıyor (macOS süreç adını 16 karaktere kısalttığı için önceki kontrol hiç eşleşmiyordu). Uygulamayı ⌘Q ile çıkar gibi kapatıyor, kapanmasını bekliyor ve ancak ondan sonra eski sürümün yerine yenisini koyuyor.
+- Uygulama kapanmazsa (örneğin çalışan bir ajan için onay bekliyorsa) betik hiçbir şeyi değiştirmeden duruyor ve ne yapılacağını söylüyor.
+- Kapatmak için izin penceresi çıkmıyor; uygulama (1.0.1 ve sonrası) kapanırken kullandığı modeli bellekten çıkarıyor.
+- Yeni sürüm `/Applications` yerine `~/Applications` içine kurulmak zorunda kalırsa eski kopya için uyarı veriliyor.
+- Eski bir sürüm açıkken komutu çalıştırıp güncellemeyi sınayan bir Mac testi eklendi.
+
 ## 1.0.1
 
 **Bellek (RAM) yönetimi**

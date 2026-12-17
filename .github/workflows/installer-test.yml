@@ -1,0 +1,89 @@
+name: Installer upgrade test
+
+# Plays a user who has an older version installed and open, and runs the one-line installer
+# (scripts/install-mac.sh) over it: the open app must be closed, replaced by the latest release
+# in /Applications, and the user's data must be kept. Runs after each successful build on the
+# default branch (by then a new release, if any, is published) and on demand.
+on:
+  workflow_run:
+    workflows: ['Build macOS app']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: 'Önceden kurulu ve açık olan sürüm'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
+    name: Upgrade an open older version
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FROM: ${{ inputs.from_version || 'v1.0.0' }}
+      APP: /Applications/Local Coding Agent.app
+      PROC: Local Coding Agent.app/Contents/MacOS/Local Coding Agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Install and open the older version
+        run: |
+          DATA="$HOME/Library/Application Support/Local Coding Agent"
+          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "*-mac-arm64.zip" -D "$RUNNER_TEMP/old"
+          ditto -x -k "$RUNNER_TEMP"/old/*.zip "$RUNNER_TEMP/old/x"
+          ditto "$RUNNER_TEMP/old/x/Local Coding Agent.app" "$APP"
+          xattr -dr com.apple.quarantine "$APP" || true
+          echo "installed: $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          open "$APP"
+          for _ in $(seq 1 60); do pgrep -f "$PROC" >/dev/null && break; sleep 0.5; done
+          OLD_PID="$(pgrep -f "$PROC" | head -1)"
+          [ -n "$OLD_PID" ] || { echo "::error::the older version did not start"; exit 1; }
+          echo "OLD_PID=$OLD_PID" >> "$GITHUB_ENV"
+          sleep 5 # let it finish starting and create its data folder
+          mkdir -p "$DATA"
+          echo '{"marker":"keep-me"}' > "$DATA/installer-test-marker.json"
+          ls -la "$DATA"
+          # Why the installer matches the path: the kernel keeps only 16 characters of the name.
+          echo "process name: '$(ps -c -o comm= -p "$OLD_PID")'"
+          echo "pgrep -x: $(pgrep -x 'Local Coding Agent' || echo 'no match')"
+
+      - name: Run the installer as a user would
+        run: bash scripts/install-mac.sh --no-ollama
+
+      - name: Check the result
+        run: |
+          DATA="$HOME/Library/Application Support/Local Coding Agent"
+          fail() { echo "::error::$1"; exit 1; }
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          echo "latest release: $latest, installed: v$version (was $FROM)"
+          [ "v$version" = "$latest" ] || fail "installed v$version, expected $latest"
+          [ ! -e "$HOME/Applications/Local Coding Agent.app" ] || fail "a second copy went to ~/Applications"
+          if xattr -lr "$APP" | grep -q com.apple.quarantine; then fail "quarantine flag left on the app"; fi
+          codesign --verify --deep --strict "$APP" || fail "signature check failed"
+          grep -q keep-me "$DATA/installer-test-marker.json" || fail "user data was not kept"
+          ! kill -0 "$OLD_PID" 2>/dev/null || fail "the older version (pid $OLD_PID) is still running"
+          for _ in $(seq 1 60); do pgrep -f "$PROC" >/dev/null && break; sleep 0.5; done
+          NEW_PID="$(pgrep -f "$PROC" | head -1)"
+          [ -n "$NEW_PID" ] || fail "the new version was not opened"
+          echo "new process: $NEW_PID ($(ps -o command= -p "$NEW_PID"))"
+          echo "UPGRADE_OK"
+
+      - name: Quit the app
+        if: always()
+        run: |
+          pkill -TERM -f "$PROC" || true
+          for _ in $(seq 1 40); do pgrep -f "$PROC" >/dev/null || break; sleep 0.5; done
+          if pgrep -f "$PROC" >/dev/null; then echo "::error::the app did not quit on SIGTERM"; exit 1; fi
+          echo "quit cleanly"

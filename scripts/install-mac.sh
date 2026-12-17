@@ -28,12 +28,31 @@ ditto -x -k "$TMP/app.zip" "$TMP/x"
 
 DEST="/Applications"
 [ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
-if pgrep -xq "$APP_NAME"; then osascript -e "quit app \"$APP_NAME\"" >/dev/null 2>&1 || true; sleep 1; fi
+# If the app is open, ask it to quit and wait until it is gone: replacing a running app would keep
+# the old version on screen. SIGTERM makes the app quit as with ⌘Q (it frees the model memory) and,
+# unlike AppleScript, needs no permission prompt. pgrep -x cannot be used: macOS cuts process names
+# to 16 characters, so the main process is matched by its path.
+APP_PROC="$APP_NAME.app/Contents/MacOS/$APP_NAME"
+app_running() { pgrep -f "$APP_PROC" >/dev/null 2>&1; }
+if app_running; then
+  bold "→ Açık olan $APP_NAME kapatılıyor…"
+  pkill -TERM -f "$APP_PROC" 2>/dev/null || true
+  for _ in $(seq 1 60); do app_running || break; sleep 0.5; done
+  if app_running; then
+    echo "$APP_NAME kapanmadı (çalışan bir görev için onay bekliyor olabilir)."
+    echo "Uygulamayı kapat (⌘Q) ve bu komutu yeniden çalıştır. Hiçbir şey değiştirilmedi."
+    exit 1
+  fi
+fi
 rm -rf "$DEST/$APP_NAME.app"
 ditto "$TMP/x/$APP_NAME.app" "$DEST/$APP_NAME.app"
 # The app is ad-hoc signed (not notarized): remove the download quarantine flag so it opens normally.
 xattr -dr com.apple.quarantine "$DEST/$APP_NAME.app" 2>/dev/null || true
 bold "✓ Kuruldu: $DEST/$APP_NAME.app"
+if [ "$DEST" != "/Applications" ] && [ -d "/Applications/$APP_NAME.app" ]; then
+  echo "Not: /Applications klasörüne yazılamadığı için yeni sürüm $DEST içine kuruldu."
+  echo "/Applications/$APP_NAME.app eski sürüm olarak kaldı; onu Çöp Sepeti'ne taşıyabilirsin."
+fi
 
 if [ "$INSTALL_OLLAMA" = "1" ]; then
   if command -v ollama >/dev/null 2>&1 || [ -d "/Applications/Ollama.app" ]; then

@@ -16,6 +16,8 @@ curl -fsSL https://github.com/kursatkaankara/local_coding_agent/releases/latest/
 
 Betik Mac'inin mimarisine (Apple Silicon / Intel) uygun sürümü indirir, `/Applications`'a kurar, macOS karantina işaretini kaldırır ve Ollama yoksa Homebrew ile kurar (`bash -s -- --no-ollama` ile bu adımı atlayabilirsin).
 
+**Güncellemek için** aynı komutu yeniden çalıştır; eskisini kaldırmana gerek yok. Uygulama açıksa betik onu kapatır (bir ajan çalışıyorsa önce sorar), eski sürümün yerine yenisini koyar ve yeniden açar. Ayarların ve oturumların (`~/Library/Application Support/Local Coding Agent/`) olduğu gibi kalır.
+
 ### DMG ile
 
 1. Releases sayfasından `Local-Coding-Agent-<sürüm>-arm64.dmg` (Apple Silicon) veya `-x64.dmg` (Intel) dosyasını indir.

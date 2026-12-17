@@ -78,7 +78,11 @@ jobs:
           LCA_SMOKE_TEST=1 "$APP/Contents/MacOS/Local Coding Agent" 2>&1 | tee smoke.log || true
           grep -q SMOKE_OK smoke.log
       - name: Check that quitting frees the model memory
-        run: node scripts/quit-check.mjs "release/mac-arm64/Local Coding Agent.app/Contents/MacOS/Local Coding Agent"
+        run: |
+          EXE="release/mac-arm64/Local Coding Agent.app/Contents/MacOS/Local Coding Agent"
+          node scripts/quit-check.mjs "$EXE"
+          # The installer closes an open app with SIGTERM; it must quit the same way.
+          node scripts/quit-check.mjs --signal "$EXE"
       - name: Prepare release files
         run: |
           cp scripts/install-mac.sh release/install-mac.sh

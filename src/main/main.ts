@@ -149,10 +149,13 @@ app.whenReady().then(async () => {
       console.log('SMOKE_RESULT', ok);
       const r = JSON.parse(ok);
       clearTimeout(timeout);
-      if (process.env.LCA_SMOKE_TEST === 'quit' && process.env.LCA_SMOKE_LLM && core) {
-        // Quit-path check: use a model, then quit normally; the test's LLM server records the unload.
+      const quitMode = process.env.LCA_SMOKE_TEST;
+      if ((quitMode === 'quit' || quitMode === 'signal') && process.env.LCA_SMOKE_LLM && core) {
+        // Quit-path check: use a model, then quit; the test's LLM server records the unload.
+        // 'signal' leaves the quitting to the test, which sends SIGTERM (as the installer does).
         await core.saveSettings({ baseUrl: process.env.LCA_SMOKE_LLM, model: 'mock' });
         await core.provider.chat({ model: 'mock', messages: [{ role: 'user', content: 'hi' }] });
+        if (quitMode === 'signal') { console.log('SMOKE_WAITING_SIGNAL'); return; }
         console.log('SMOKE_QUITTING');
         app.quit();
         return;
